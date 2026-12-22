@@ -1,6 +1,6 @@
 "use server";
 
-import { createServerSupabaseClient } from "@/lib/supabase/server";
+import { createAuthenticatedSupabaseClient } from "@/lib/supabase/authenticated-client";
 import { sanitizeText } from "@/lib/sanitize";
 import type { AuditLog } from "@/types/database.types";
 import type { ActionResult } from "./rooms";
@@ -25,22 +25,23 @@ export interface OwnerDashboardData {
  * Reads moderator assignments and audit log summary. Invariant D1: Cannot read rooms!
  */
 export async function getOwnerDataAction(): Promise<ActionResult<OwnerDashboardData>> {
-  const supabase = await createServerSupabaseClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const { supabase, user } = await createAuthenticatedSupabaseClient();
 
   if (!user) {
     return { success: false, error: "Unauthorized: Please sign in." };
   }
 
   // Verify Owner Role
-  const { data: ownerRole } = await supabase
+  const { data: ownerRole, error: ownerRoleError } = await supabase
     .from("app_roles")
     .select("role")
     .eq("user_id", user.id)
     .eq("role", "owner")
-    .single();
+    .maybeSingle();
+
+  if (ownerRoleError) {
+    return { success: false, error: ownerRoleError.message };
+  }
 
   if (!ownerRole) {
     return { success: false, error: "Forbidden: Owner role required." };
@@ -110,22 +111,23 @@ export async function addModeratorAction(
     return { success: false, error: "Please provide a valid email address." };
   }
 
-  const supabase = await createServerSupabaseClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const { supabase, user } = await createAuthenticatedSupabaseClient();
 
   if (!user) {
     return { success: false, error: "Unauthorized: Please sign in." };
   }
 
   // Verify Owner Role
-  const { data: ownerRole } = await supabase
+  const { data: ownerRole, error: ownerRoleError } = await supabase
     .from("app_roles")
     .select("role")
     .eq("user_id", user.id)
     .eq("role", "owner")
-    .single();
+    .maybeSingle();
+
+  if (ownerRoleError) {
+    return { success: false, error: ownerRoleError.message };
+  }
 
   if (!ownerRole) {
     return { success: false, error: "Forbidden: Owner role required." };
@@ -136,9 +138,12 @@ export async function addModeratorAction(
     .from("profiles")
     .select("id, kind, is_blocked, is_deactivated")
     .eq("email", cleanEmail)
-    .single();
+    .maybeSingle();
 
-  if (profErr || !targetProfile) {
+  if (profErr) {
+    return { success: false, error: profErr.message };
+  }
+  if (!targetProfile) {
     return { success: false, error: "User with this email not found." };
   }
 
@@ -151,21 +156,25 @@ export async function addModeratorAction(
   }
 
   // Check if already moderator
-  const { data: existingRole } = await supabase
+  const { data: existingRole, error: existingRoleError } = await supabase
     .from("app_roles")
     .select("id")
     .eq("user_id", targetProfile.id)
     .eq("role", "moderator")
-    .single();
+    .maybeSingle();
 
+  if (existingRoleError) {
+    return { success: false, error: existingRoleError.message };
+  }
   if (existingRole) {
     return { success: false, error: "This staff member is already a moderator." };
   }
 
   // Assign moderator role
-  const { error: insertErr } = await supabase.from("app_roles").insert({
-    user_id: targetProfile.id,
-    role: "moderator",
+  const { error: insertErr } = await supabase.rpc("set_app_role", {
+    p_user_id: targetProfile.id,
+    p_role: "moderator",
+    p_enabled: true,
   });
 
   if (insertErr) {
@@ -189,22 +198,23 @@ export async function addModeratorAction(
 export async function removeModeratorAction(
   userId: string,
 ): Promise<ActionResult<{ success: boolean }>> {
-  const supabase = await createServerSupabaseClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const { supabase, user } = await createAuthenticatedSupabaseClient();
 
   if (!user) {
     return { success: false, error: "Unauthorized: Please sign in." };
   }
 
   // Verify Owner Role
-  const { data: ownerRole } = await supabase
+  const { data: ownerRole, error: ownerRoleError } = await supabase
     .from("app_roles")
     .select("role")
     .eq("user_id", user.id)
     .eq("role", "owner")
-    .single();
+    .maybeSingle();
+
+  if (ownerRoleError) {
+    return { success: false, error: ownerRoleError.message };
+  }
 
   if (!ownerRole) {
     return { success: false, error: "Forbidden: Owner role required." };
@@ -228,11 +238,11 @@ export async function removeModeratorAction(
   }
 
   // Delete role
-  const { error: delErr } = await supabase
-    .from("app_roles")
-    .delete()
-    .eq("user_id", userId)
-    .eq("role", "moderator");
+  const { error: delErr } = await supabase.rpc("set_app_role", {
+    p_user_id: userId,
+    p_role: "moderator",
+    p_enabled: false,
+  });
 
   if (delErr) {
     return { success: false, error: delErr.message };

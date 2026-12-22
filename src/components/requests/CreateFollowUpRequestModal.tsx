@@ -17,6 +17,7 @@ interface CreateFollowUpRequestModalProps {
   onClose: () => void;
   roomId: string;
   projectTitle: string;
+  initialResumeRequired: boolean;
   onSuccess: () => void;
 }
 
@@ -25,6 +26,7 @@ export const CreateFollowUpRequestModal: React.FC<CreateFollowUpRequestModalProp
   onClose,
   roomId,
   projectTitle,
+  initialResumeRequired,
   onSuccess,
 }) => {
   const { showToast } = useToast();
@@ -33,7 +35,7 @@ export const CreateFollowUpRequestModal: React.FC<CreateFollowUpRequestModalProp
   const [description, setDescription] = useState("");
   const [tagInput, setTagInput] = useState("");
   const [tags, setTags] = useState<string[]>([]);
-  const [resumeRequired, setResumeRequired] = useState(false);
+  const [resumeRequired, setResumeRequired] = useState(initialResumeRequired);
   const [submitting, setSubmitting] = useState(false);
 
   const handleAddTag = () => {
@@ -49,12 +51,12 @@ export const CreateFollowUpRequestModal: React.FC<CreateFollowUpRequestModalProp
   };
 
   const handleSubmit = async () => {
-    const count = parseInt(extraHeadcount, 10);
-    if (isNaN(count) || count < 1) {
+    const count = Number(extraHeadcount);
+    if (!Number.isInteger(count) || count < 1 || count > 10) {
       showToast({
         type: "error",
         title: "Invalid Headcount",
-        description: "Please specify at least 1 extra member needed.",
+        description: "Enter a whole number of 1 to 10 extra members.",
       });
       return;
     }
@@ -117,6 +119,9 @@ export const CreateFollowUpRequestModal: React.FC<CreateFollowUpRequestModalProp
           <p className="font-semibold">Existing project card:</p>
           <p className="mt-0.5">
             This reopens the closed request on the same card. No duplicate project request will be created.
+          </p>
+          <p className="mt-1">
+            Existing year, department, and gender eligibility restrictions carry forward.
           </p>
         </div>
 

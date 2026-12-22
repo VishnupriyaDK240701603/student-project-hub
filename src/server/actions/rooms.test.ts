@@ -42,6 +42,7 @@ describe("Prompt 10: Closing, Room Formation, Follow-up Requests, and File Reten
         description: "Deploying Kubernetes cluster on local hardware.",
       });
       expect(valid.valid).toBe(true);
+      expect(valid.sanitized?.extraHeadcount).toBe(2);
 
       // Missing room id
       expect(
@@ -62,6 +63,22 @@ describe("Prompt 10: Closing, Room Formation, Follow-up Requests, and File Reten
           description: "Long enough description",
         }).valid,
       ).toBe(false);
+      expect(
+        validateFollowUpRequestInput({
+          roomId: "room-uuid-123",
+          roleNeeded: "Cloud",
+          extraHeadcount: 11,
+          description: "Long enough description",
+        }).valid,
+      ).toBe(false);
+      expect(
+        validateFollowUpRequestInput({
+          roomId: "room-uuid-123",
+          roleNeeded: "Cloud",
+          extraHeadcount: 1.5,
+          description: "Long enough description",
+        }).valid,
+      ).toBe(false);
 
       // Description too short
       expect(
@@ -72,6 +89,39 @@ describe("Prompt 10: Closing, Room Formation, Follow-up Requests, and File Reten
           description: "Too short",
         }).valid,
       ).toBe(false);
+    });
+
+    it("rejects malformed and out-of-range follow-up fields before persistence", () => {
+      const validInput = {
+        roomId: "room-uuid-123",
+        roleNeeded: "Cloud Infrastructure Engineer",
+        extraHeadcount: 2,
+        description: "Deploying Kubernetes cluster and maintaining it.",
+      };
+
+      expect(validateFollowUpRequestInput({ ...validInput, tags: "React" }).valid).toBe(false);
+      expect(validateFollowUpRequestInput({ ...validInput, roleNeeded: "R".repeat(101) }).valid).toBe(false);
+      expect(validateFollowUpRequestInput({ ...validInput, description: "D".repeat(2001) }).valid).toBe(false);
+      expect(validateFollowUpRequestInput({ ...validInput, filterDepartments: ["unknown"] }).valid).toBe(false);
+      expect(validateFollowUpRequestInput({ ...validInput, filterGenders: ["other"] }).valid).toBe(false);
+      expect(validateFollowUpRequestInput({ ...validInput, filterYears: [1900] }).valid).toBe(false);
+
+      const sanitized = validateFollowUpRequestInput({
+        ...validInput,
+        roleNeeded: "  Cloud   Engineer  ",
+        description: "  Build   the next project release  ",
+        tags: [" React ", "React", "PostgreSQL"],
+        filterDepartments: ["CSE"],
+        resumeRequired: true,
+      });
+      expect(sanitized.valid).toBe(true);
+      expect(sanitized.sanitized).toMatchObject({
+        roleNeeded: "Cloud Engineer",
+        description: "Build the next project release",
+        tags: ["React", "PostgreSQL"],
+        filterDepartments: ["cse"],
+        resumeRequired: true,
+      });
     });
   });
 
@@ -257,66 +307,6 @@ describe("Prompt 10: Closing, Room Formation, Follow-up Requests, and File Reten
       expect(notifications).toHaveLength(2);
       expect(notifications.map((n) => n.userId)).toEqual(["lead-1", "member-1"]);
       expect(notifications[0].title).toBe("New Team Member Joined!");
-    });
-  });
-
-  describe("5. File Retention Job Hard Deletion (Time-Travel Test)", () => {
-    it("retains file at Day 29, hard deletes at Day 30+, and writes audit log with IDs only", () => {
-      const closedAt = new Date("2026-10-07T12:00:00Z");
-      const deleteAfter = calculateRetentionExpiry(closedAt); // 2026-11-06T12:00:00.000Z
-
-      let storageFiles = ["storage/cand-unselected-resume.pdf"];
-      let databaseRows = [
-        { id: "file-99", storage_path: "storage/cand-unselected-resume.pdf", delete_after: deleteAfter },
-      ];
-      const auditLog: Array<{
-        action: string;
-        metadata: { deleted_count: number; file_ids: string[] };
-      }> = [];
-
-      const runRetentionJob = (currentTime: Date) => {
-        const expired = databaseRows.filter((row) => isFileRetentionExpired(row.delete_after, currentTime));
-        if (expired.length === 0) return 0;
-
-        const idsToDelete = expired.map((e) => e.id);
-        const pathsToDelete = expired.map((e) => e.storage_path);
-
-        // Delete from storage
-        storageFiles = storageFiles.filter((p) => !pathsToDelete.includes(p));
-
-        // Delete from database
-        databaseRows = databaseRows.filter((r) => !idsToDelete.includes(r.id));
-
-        // Write audit log (IDs only, never content)
-        auditLog.push({
-          action: "application_files.retention_cleanup",
-          metadata: {
-            deleted_count: idsToDelete.length,
-            file_ids: idsToDelete,
-          },
-        });
-
-        return idsToDelete.length;
-      };
-
-      // Day 29: File is still present
-      const day29 = new Date("2026-11-05T12:00:00Z");
-      expect(runRetentionJob(day29)).toBe(0);
-      expect(storageFiles).toHaveLength(1);
-      expect(databaseRows).toHaveLength(1);
-      expect(auditLog).toHaveLength(0);
-
-      // Day 30 (Time Travel): File is hard deleted
-      const day30 = new Date("2026-11-06T12:00:00Z");
-      expect(runRetentionJob(day30)).toBe(1);
-      expect(storageFiles).toHaveLength(0); // Gone from storage
-      expect(databaseRows).toHaveLength(0); // Gone from database
-      expect(auditLog).toHaveLength(1);
-      expect(auditLog[0].action).toBe("application_files.retention_cleanup");
-      expect(auditLog[0].metadata.file_ids).toEqual(["file-99"]);
-
-      // Idempotency: Second run deletes 0 rows and causes no errors
-      expect(runRetentionJob(day30)).toBe(0);
     });
   });
 

@@ -11,7 +11,7 @@
 - [x] **Type Safety**: Zero TypeScript compilation errors (`npx tsc --noEmit`).
 - [x] **Lint Quality**: Zero ESLint warnings or errors (`npm run lint`).
 - [x] **Production Build**: Clean compilation (`npm run build`) with all 20 routes generated.
-- [x] **Database Schema**: 27/27 PostgreSQL tables, RLS policies, trigger constraints, and performance indexes deployed.
+- [x] **Database Schema**: 28/28 PostgreSQL tables, RLS policies, trigger constraints, and performance indexes deployed.
 - [x] **Security Scanners**: `gitleaks` clean, `npm audit` 0 high/critical vulnerabilities.
 - [x] **Security Headers**: CSP, HSTS, X-Content-Type-Options: nosniff, frame-ancestors: 'none', Referrer-Policy configured.
 
@@ -22,6 +22,7 @@
 - [ ] **Production Supabase Project**: Separate project created on a paid tier by college admin.
 - [ ] **Google OAuth Client**: Production OAuth 2.0 Client configured with:
   - Authorized Redirect URI: `https://<prod-project-ref>.supabase.co/auth/v1/callback`
+- [ ] **Auth Signup Hook**: Supabase Before User Created hook points to `/api/auth/hook`, its signed webhook secret matches `BEFORE_USER_CREATED_HOOK_SECRET`, and a non-college address is rejected.
   - User Type: `Internal` (or `In production` external)
 - [ ] **Email Domain Setup**:
   - College sender configured (`noreply@rajalakshmi.edu.in` via Resend / SES).

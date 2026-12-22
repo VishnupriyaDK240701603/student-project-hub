@@ -24,12 +24,12 @@ export const RaiseHeadcountModal: React.FC<RaiseHeadcountModalProps> = ({
   const [submitting, setSubmitting] = useState(false);
 
   const handleSubmit = async () => {
-    const val = parseInt(newHeadcount, 10);
-    if (isNaN(val) || val <= currentHeadcount) {
+    const val = Number(newHeadcount);
+    if (isNaN(val) || !Number.isInteger(val) || val <= currentHeadcount || val > 10) {
       showToast({
         type: "error",
         title: "Invalid Headcount",
-        description: `New headcount must be greater than current headcount (${currentHeadcount}).`,
+        description: `New headcount must be greater than ${currentHeadcount} and no more than 10.`,
       });
       return;
     }
@@ -72,10 +72,11 @@ export const RaiseHeadcountModal: React.FC<RaiseHeadcountModalProps> = ({
           label="New Target Headcount"
           type="number"
           min={currentHeadcount + 1}
+          max={10}
           value={newHeadcount}
           onChange={(e) => setNewHeadcount(e.target.value)}
           placeholder={`e.g. ${currentHeadcount + 1}`}
-          helperText={`Must be at least ${currentHeadcount + 1}.`}
+          helperText={`Must be between ${currentHeadcount + 1} and 10.`}
         />
 
         <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">

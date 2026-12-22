@@ -1,6 +1,6 @@
 "use server";
 
-import { createServerSupabaseClient } from "@/lib/supabase/server";
+import { createAuthenticatedSupabaseClient } from "@/lib/supabase/authenticated-client";
 import { createDefaultProvider, type AiProvider } from "@/lib/ai/provider";
 import { buildAiPromptMessages, type RoomContextData } from "@/lib/ai/context-builder";
 import {
@@ -25,11 +25,7 @@ export async function askRoomAiAction(
   query: string,
   customProvider?: AiProvider,
 ): Promise<ActionResult<AskAiResult>> {
-  const supabase = await createServerSupabaseClient();
-
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const { supabase, user } = await createAuthenticatedSupabaseClient();
 
   if (!user) {
     return { success: false, error: "Authentication required." };
@@ -60,24 +56,7 @@ export async function askRoomAiAction(
     };
   }
 
-  // 3. Check daily AI usage counter
-  const todayDate = new Date().toISOString().slice(0, 10);
-  const { data: usageRow } = await supabase
-    .from("ai_usage")
-    .select("query_count")
-    .eq("user_id", user.id)
-    .eq("usage_date", todayDate)
-    .maybeSingle();
-
-  const currentCount = usageRow?.query_count || 0;
-  if (currentCount >= APP_LIMITS.maxAiQueriesPerUserPerDay) {
-    return {
-      success: false,
-      error: `Daily AI limit reached (${APP_LIMITS.maxAiQueriesPerUserPerDay} queries per day). Please try again tomorrow.`,
-    };
-  }
-
-  // 4. Fetch bounded room context
+  // 3. Fetch bounded room context
   const [roomRes, msgRes, taskRes, milestoneRes, meetingRes, fileRes] = await Promise.all([
     supabase.from("rooms").select("team_requests(title, description)").eq("id", roomId).single(),
     supabase
@@ -131,7 +110,13 @@ export async function askRoomAiAction(
     files: normalizedFiles,
   };
 
-  // 5. Build prompt messages and execute AI generation
+  // Reserve quota atomically before calling the provider; clients cannot edit ai_usage.
+  const { data: newCount, error: quotaError } = await supabase.rpc("consume_ai_quota");
+  if (quotaError || typeof newCount !== "number") {
+    return { success: false, error: quotaError?.message || "Daily AI limit reached. Please try again tomorrow." };
+  }
+
+  // 4. Build prompt messages and execute AI generation
   const messages = buildAiPromptMessages(query, contextData);
   const provider = customProvider || createDefaultProvider();
 
@@ -144,18 +129,7 @@ export async function askRoomAiAction(
     return { success: false, error: aiResult.error };
   }
 
-  // 6. Increment AI usage count
-  const newCount = currentCount + 1;
-  await supabase.from("ai_usage").upsert(
-    {
-      user_id: user.id,
-      usage_date: todayDate,
-      query_count: newCount,
-    },
-    { onConflict: "user_id, usage_date" },
-  );
-
-  // 7. Parse AI response (handles structured JSON plans or text)
+  // 5. Parse AI response (handles structured JSON plans or text)
   const parsed = parseAiResponse(aiResult.text);
 
   const remaining = Math.max(0, APP_LIMITS.maxAiQueriesPerUserPerDay - newCount);
@@ -177,11 +151,7 @@ export async function confirmAiPlanAction(
   roomId: string,
   plan: AiPlanProposal,
 ): Promise<ActionResult<{ createdTaskCount: number }>> {
-  const supabase = await createServerSupabaseClient();
-
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const { supabase, user } = await createAuthenticatedSupabaseClient();
 
   if (!user) {
     return { success: false, error: "Authentication required." };

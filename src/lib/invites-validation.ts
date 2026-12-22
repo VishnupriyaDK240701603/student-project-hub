@@ -43,8 +43,9 @@ export function calculateExpiresAt(hours: number, baseDate: Date = new Date()): 
  * Checks whether an invite's expiration date has passed
  */
 export function isInviteExpired(expiresAt: string | null | undefined, currentDate: Date = new Date()): boolean {
-  if (!expiresAt) return false;
-  return new Date(expiresAt).getTime() <= currentDate.getTime();
+  if (!expiresAt) return true;
+  const expiryTime = new Date(expiresAt).getTime();
+  return !Number.isFinite(expiryTime) || expiryTime <= currentDate.getTime();
 }
 
 /**

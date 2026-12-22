@@ -6,7 +6,7 @@ import { Button } from "@/components/ui";
 interface DeleteProjectConfirmationProps {
   itemName: string;
   itemType: "team request" | "project room";
-  onConfirm: () => Promise<void>;
+  onConfirm: (confirmation: string) => Promise<void>;
   isDeleting: boolean;
 }
 
@@ -62,8 +62,8 @@ export function DeleteProjectConfirmation({
                   </strong>{" "}
                   is permanent.{" "}
                   {itemType === "team request"
-                    ? "Its applications, uploaded application files, and any linked project room and room files will also be deleted."
-                    : "Its members, chat, tasks, meetings, milestones, and uploaded room files will also be deleted. The original team request will remain."}
+                    ? "Its applications and uploaded application files will also be deleted. If a project room exists, delete it separately first so its collaboration data is preserved."
+                    : "Its members, chat, tasks, meetings, milestones, and uploaded room files will also be deleted. The original request will be closed, pending invitations revoked, and linked follow-up requests must be deleted first."}
                 </p>
                 <p className="mt-3 text-sm font-semibold text-red-600 dark:text-red-400">
                   This action cannot be undone.
@@ -109,7 +109,7 @@ export function DeleteProjectConfirmation({
                     variant="danger"
                     isLoading={isDeleting}
                     disabled={!isMatch}
-                    onClick={onConfirm}
+                    onClick={() => onConfirm(typedName.trim())}
                   >
                     Permanently delete
                   </Button>

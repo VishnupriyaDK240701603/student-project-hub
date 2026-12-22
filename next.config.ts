@@ -1,25 +1,39 @@
 import type { NextConfig } from "next";
 
+const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL
+  ? new URL(process.env.NEXT_PUBLIC_SUPABASE_URL)
+  : null;
+const supabaseOrigin = supabaseUrl?.origin ?? "";
+const supabaseRealtimeOrigin = supabaseUrl
+  ? `${supabaseUrl.protocol === "https:" ? "wss:" : "ws:"}//${supabaseUrl.host}`
+  : "";
+
 const cspHeader = `
   default-src 'self';
-  script-src 'self' 'unsafe-eval' 'unsafe-inline';
+  script-src 'self' 'unsafe-inline'${process.env.NODE_ENV === "development" ? " 'unsafe-eval'" : ""};
   style-src 'self' 'unsafe-inline' https://fonts.googleapis.com;
   font-src 'self' https://fonts.gstatic.com;
-  img-src 'self' blob: data: https:;
-  connect-src 'self' https: wss:;
+  img-src 'self' blob: data: ${supabaseOrigin};
+  connect-src 'self' ${supabaseOrigin} ${supabaseRealtimeOrigin};
   frame-ancestors 'none';
   object-src 'none';
   base-uri 'self';
   form-action 'self';
-`.replace(/\s{2,}/g, ' ').trim();
+`
+  .replace(/\s{2,}/g, " ")
+  .trim();
 
 const nextConfig: NextConfig = {
   reactStrictMode: true,
+  poweredByHeader: false,
   compiler: {
     removeConsole: process.env.NODE_ENV === "production",
   },
   experimental: {
     optimizePackageImports: ["@supabase/supabase-js", "@supabase/ssr"],
+    serverActions: {
+      bodySizeLimit: "15mb",
+    },
   },
   async headers() {
     return [

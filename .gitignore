@@ -21,8 +21,7 @@ yarn-debug.log*
 yarn-error.log*
 
 # local env files
-.env*.local
-.env
+/.env*
 !.env.example
 
 # vercel
@@ -35,3 +34,5 @@ next-env.d.ts
 # OS files
 .DS_Store
 Thumbs.db
+
+supabase/.temp/

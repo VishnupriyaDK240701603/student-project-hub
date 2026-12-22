@@ -312,7 +312,8 @@ export const MembersTab: React.FC<MembersTabProps> = ({
                           {member.can_edit_tasks && <Badge variant="neutral" size="sm">Tasks</Badge>}
                           {member.can_set_deadlines && <Badge variant="neutral" size="sm">Deadlines</Badge>}
                           {member.can_invite_mentors && <Badge variant="neutral" size="sm">Mentors</Badge>}
-                          {!member.can_edit_tasks && !member.can_set_deadlines && !member.can_invite_mentors && (
+                          {Boolean((member as { can_readd_members?: boolean }).can_readd_members) && <Badge variant="neutral" size="sm">Re-add</Badge>}
+                          {!member.can_edit_tasks && !member.can_set_deadlines && !member.can_invite_mentors && !Boolean((member as { can_readd_members?: boolean }).can_readd_members) && (
                             <span className="text-xs text-muted-foreground">Chat & Uploads</span>
                           )}
                         </div>

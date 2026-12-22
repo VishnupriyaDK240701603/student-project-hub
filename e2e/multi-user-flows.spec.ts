@@ -23,10 +23,10 @@ test.describe("Multi-User End-to-End Workflow Validation", () => {
     await expect(page.locator("body")).toBeVisible();
   });
 
-  test("5. Blocked screen and two-moderator appeal form", async ({ page }) => {
+  test("5. Restricted-account screen requires a signed-in restricted account", async ({ page }) => {
     await page.goto("/blocked");
-    await expect(page.locator("body")).toBeVisible();
-    await expect(page.getByText(/Account Access Restricted/i)).toBeVisible();
+    await expect(page).toHaveURL(/.*\/login/);
+    await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
   });
 
   test("6. Institutional Privacy Notice page", async ({ page }) => {

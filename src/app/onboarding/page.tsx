@@ -1,9 +1,11 @@
 "use client";
 
 import { useState } from "react";
-import { createClient } from "@/lib/supabase/client";
 import { useRouter } from "next/navigation";
 import type { GenderEnum } from "@/types/database.types";
+import { completeOnboardingAction } from "@/server/actions/onboarding";
+import { CURRENT_CONSENT_VERSION } from "@/config/consent";
+import { sanitizeDisplayName } from "@/lib/sanitize";
 
 const GENDER_OPTIONS: { value: GenderEnum; label: string }[] = [
   { value: "female", label: "Female" },
@@ -11,8 +13,6 @@ const GENDER_OPTIONS: { value: GenderEnum; label: string }[] = [
   { value: "other", label: "Other" },
   { value: "prefer_not_to_say", label: "Prefer not to say" },
 ];
-
-const PRIVACY_NOTICE_VERSION = "v1";
 
 export default function OnboardingPage() {
   const router = useRouter();
@@ -28,8 +28,8 @@ export default function OnboardingPage() {
       setError("You must accept the privacy notice to continue.");
       return;
     }
-    if (!displayName.trim() || displayName.trim().length < 2) {
-      setError("Display name must be at least 2 characters.");
+    if (Array.from(sanitizeDisplayName(displayName)).length < 2) {
+      setError("Display name must be between 2 and 100 characters.");
       return;
     }
 
@@ -37,34 +37,20 @@ export default function OnboardingPage() {
     setError(null);
 
     try {
-      const supabase = createClient();
-      const {
-        data: { user },
-      } = await supabase.auth.getUser();
-
-      if (!user) {
-        setError("Session expired. Please sign in again.");
-        router.push("/login");
+      const result = await completeOnboardingAction({
+        displayName,
+        gender,
+        consentAccepted: consentChecked,
+        consentVersion: CURRENT_CONSENT_VERSION,
+      });
+      if (!result.success) {
+        setError(result.error);
+        if (result.error.includes("session has expired")) router.replace("/login");
         return;
       }
 
-      const { error: updateError } = await supabase
-        .from("profiles")
-        .update({
-          display_name: displayName.trim(),
-          gender,
-          consent_version: PRIVACY_NOTICE_VERSION,
-          consent_given_at: new Date().toISOString(),
-          updated_at: new Date().toISOString(),
-        })
-        .eq("id", user.id);
-
-      if (updateError) {
-        setError(updateError.message);
-        return;
-      }
-
-      router.push("/");
+      router.replace("/requests");
+      router.refresh();
     } catch {
       setError("An unexpected error occurred.");
     } finally {
@@ -148,7 +134,7 @@ export default function OnboardingPage() {
               className="mt-0.5 h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
             />
             <span className="text-xs text-slate-600 dark:text-slate-400">
-              I have read and accept the privacy notice (version {PRIVACY_NOTICE_VERSION}).
+              I have read and accept the privacy notice (version {CURRENT_CONSENT_VERSION}).
             </span>
           </label>
         </div>

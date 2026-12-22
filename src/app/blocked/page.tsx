@@ -1,196 +1,154 @@
 "use client";
 
-import React, { useState } from "react";
-import { Button } from "@/components/ui/Button";
-import { Badge } from "@/components/ui/Badge";
-import { submitAppealAction, submitJustificationAction } from "@/server/actions/moderation";
+import { Suspense, useEffect, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import {
+  getRestrictedAccountContextAction,
+  submitAppealAction,
+  submitJustificationAction,
+  type RestrictedAccountContext,
+} from "@/server/actions/moderation";
 import { MODERATION_LIMITS } from "@/lib/moderation-validation";
+import { createClient } from "@/lib/supabase/client";
 
-export default function BlockedPage() {
-  const [appealReportId, setAppealReportId] = useState("");
-  const [appealReason, setAppealReason] = useState("");
+function BlockedContent() {
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const [context, setContext] = useState<RestrictedAccountContext | null>(null);
+  const [loadingContext, setLoadingContext] = useState(true);
   const [justificationId, setJustificationId] = useState("");
   const [justificationContent, setJustificationContent] = useState("");
+  const [appealReportId, setAppealReportId] = useState("");
+  const [appealReason, setAppealReason] = useState("");
+  const [justificationLoading, setJustificationLoading] = useState(false);
+  const [appealLoading, setAppealLoading] = useState(false);
+  const [message, setMessage] = useState<{ text: string; error: boolean } | null>(null);
 
-  const [loading, setLoading] = useState(false);
-  const [message, setMessage] = useState<{ text: string; type: "success" | "error" } | null>(null);
-
-  const handleAppealSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setMessage(null);
-    setLoading(true);
-
-    try {
-      const res = await submitAppealAction({
-        reportId: appealReportId,
-        reason: appealReason,
-      });
-
-      if (!res.success) {
-        setMessage({ text: res.error || "Failed to submit appeal.", type: "error" });
+  useEffect(() => {
+    let active = true;
+    getRestrictedAccountContextAction().then((result) => {
+      if (!active) return;
+      if (result.success && result.data) {
+        setContext(result.data);
+        setJustificationId(result.data.justifications[0]?.id || "");
+        setAppealReportId(result.data.appealable_reports[0]?.id || "");
       } else {
-        setMessage({
-          text: "Your appeal has been submitted successfully. A different staff moderator will review your case.",
-          type: "success",
-        });
-        setAppealReason("");
+        setMessage({ text: result.error || "Could not load account status.", error: true });
       }
-    } catch (err: unknown) {
-      setMessage({ text: err instanceof Error ? err.message : "Error submitting appeal.", type: "error" });
-    } finally {
-      setLoading(false);
+      setLoadingContext(false);
+    }).catch(() => {
+      if (!active) return;
+      setMessage({ text: "Could not load your account status. You can still sign out.", error: true });
+      setLoadingContext(false);
+    });
+    return () => { active = false; };
+  }, []);
+
+  const signOut = async () => {
+    try {
+      await createClient().auth.signOut();
+    } catch {
+      // Still leave the restricted screen; middleware clears restricted sessions on login.
     }
+    router.replace("/login");
   };
 
-  const handleJustificationSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const submitJustification = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setJustificationLoading(true);
     setMessage(null);
-    setLoading(true);
-
     try {
-      const res = await submitJustificationAction({
-        justificationId,
-        content: justificationContent,
-      });
-
-      if (!res.success) {
-        setMessage({ text: res.error || "Failed to submit justification.", type: "error" });
-      } else {
-        setMessage({
-          text: "Your justification response has been recorded and submitted to moderation.",
-          type: "success",
-        });
+      const result = await submitJustificationAction({ justificationId, content: justificationContent });
+      setMessage({ text: result.success ? "Your response was submitted." : result.error || "Could not submit response.", error: !result.success });
+      if (result.success && result.data) {
         setJustificationContent("");
+        setContext((current) => current ? {
+          ...current,
+          justifications: current.justifications.filter((item) => item.id !== justificationId),
+        } : current);
+        setJustificationId("");
       }
-    } catch (err: unknown) {
-      setMessage({ text: err instanceof Error ? err.message : "Error submitting response.", type: "error" });
+    } catch {
+      setMessage({ text: "Could not submit your response. Please try again.", error: true });
     } finally {
-      setLoading(false);
+      setJustificationLoading(false);
     }
   };
+
+  const submitAppeal = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setAppealLoading(true);
+    setMessage(null);
+    try {
+      const result = await submitAppealAction({ reportId: appealReportId, reason: appealReason });
+      setMessage({ text: result.success ? "Your appeal was submitted for independent review." : result.error || "Could not submit appeal.", error: !result.success });
+      if (result.success && result.data) {
+        setAppealReason("");
+        setContext((current) => current ? {
+          ...current,
+          appealable_reports: current.appealable_reports.filter((item) => item.id !== appealReportId),
+        } : current);
+        setAppealReportId("");
+      }
+    } catch {
+      setMessage({ text: "Could not submit your appeal. Please try again.", error: true });
+    } finally {
+      setAppealLoading(false);
+    }
+  };
+
+  const deactivated = context?.is_deactivated || searchParams.get("reason") === "deactivated";
 
   return (
-    <div className="min-h-screen bg-neutral-950 text-neutral-100 flex items-center justify-center p-6">
-      <div className="w-full max-w-2xl rounded-2xl bg-neutral-900 border border-neutral-800 p-8 shadow-2xl space-y-8">
-        {/* Banner */}
-        <div className="text-center space-y-3 border-b border-neutral-800 pb-6">
-          <div className="inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-danger-500/10 border border-danger-500/30 text-danger-400 text-2xl">
-            ⚠️
-          </div>
-          <h1 className="text-2xl font-bold tracking-tight text-neutral-100">Account Access Restricted</h1>
-          <p className="text-sm text-neutral-400 max-w-md mx-auto">
-            Your account has been restricted or flagged for moderation review. Please use the forms below to respond to
-            justification requests or file a formal appeal.
+    <main className="min-h-screen bg-neutral-950 text-neutral-100 flex items-center justify-center p-6">
+      <section className="w-full max-w-2xl rounded-2xl bg-neutral-900 border border-neutral-800 p-8 shadow-2xl space-y-6">
+        <header className="text-center space-y-3 border-b border-neutral-800 pb-6">
+          <h1 className="text-2xl font-bold">{deactivated ? "Account Deactivated" : "Account Blocked"}</h1>
+          <p className="text-sm text-neutral-400">
+            {deactivated
+              ? "Your account has been deactivated. Contact your college project hub administrator for help."
+              : "Your account access is restricted. You can respond to active requests or appeal an eligible block below."}
           </p>
-        </div>
+          <button type="button" onClick={signOut} className="rounded-lg border border-neutral-700 px-4 py-2 text-sm hover:bg-neutral-800">
+            Sign out
+          </button>
+        </header>
 
-        {/* Status Message */}
-        {message && (
-          <div
-            className={`rounded-xl p-4 text-sm border ${
-              message.type === "success"
-                ? "bg-success-500/10 border-success-500/30 text-success-400"
-                : "bg-danger-500/10 border-danger-500/30 text-danger-400"
-            }`}
-          >
-            {message.text}
-          </div>
+        {message && <p role={message.error ? "alert" : "status"} className={`rounded-lg p-3 text-sm ${message.error ? "bg-red-950 text-red-200" : "bg-emerald-950 text-emerald-200"}`}>{message.text}</p>}
+        {loadingContext && <p className="text-sm text-neutral-400">Loading account status…</p>}
+
+        {!loadingContext && !deactivated && context?.justifications.length === 0 && context?.appealable_reports.length === 0 && (
+          <p className="rounded-lg bg-neutral-950 p-4 text-sm text-neutral-300">There are no active response requests or eligible appeals for this account.</p>
         )}
 
-        {/* Justification Response Form */}
-        <div className="rounded-xl bg-neutral-950/80 border border-neutral-800 p-6 space-y-4">
-          <div className="flex items-center justify-between">
-            <h2 className="text-base font-semibold text-neutral-200">Respond to Justification Request</h2>
-            <Badge variant="accent">Response Form</Badge>
-          </div>
-          <form onSubmit={handleJustificationSubmit} className="space-y-4">
-            <div>
-              <label className="block text-xs font-medium text-neutral-400 mb-1">
-                Justification Request ID
-              </label>
-              <input
-                type="text"
-                value={justificationId}
-                onChange={(e) => setJustificationId(e.target.value)}
-                placeholder="Paste the Justification ID from your notification email / notice"
-                className="w-full rounded-xl bg-neutral-900 border border-neutral-800 px-3 py-2 text-sm text-neutral-100 focus:outline-none focus:border-accent-500"
-                required
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-neutral-400 mb-1">
-                Your Response (Min {MODERATION_LIMITS.minJustificationLength} chars)
-              </label>
-              <textarea
-                value={justificationContent}
-                onChange={(e) => setJustificationContent(e.target.value)}
-                rows={4}
-                maxLength={MODERATION_LIMITS.maxJustificationLength}
-                placeholder="Explain the circumstances clearly and factually..."
-                className="w-full rounded-xl bg-neutral-900 border border-neutral-800 px-3 py-2 text-sm text-neutral-100 focus:outline-none focus:border-accent-500"
-                required
-              />
-            </div>
-
-            <Button
-              type="submit"
-              variant="secondary"
-              disabled={loading || justificationContent.trim().length < MODERATION_LIMITS.minJustificationLength}
-            >
-              {loading ? "Submitting..." : "Submit Justification Response"}
-            </Button>
+        {!loadingContext && context && context.justifications.length > 0 && (
+          <form onSubmit={submitJustification} className="rounded-xl bg-neutral-950 p-5 space-y-4">
+            <h2 className="font-semibold">Respond to a moderation request</h2>
+            {context.justifications.length > 1 && <select aria-label="Justification request" value={justificationId} onChange={(event) => setJustificationId(event.target.value)} className="w-full rounded-lg bg-neutral-900 border border-neutral-700 p-2">{context.justifications.map((item) => <option key={item.id} value={item.id}>Deadline: {new Date(item.deadline).toLocaleString()}</option>)}</select>}
+            <textarea value={justificationContent} onChange={(event) => setJustificationContent(event.target.value)} rows={4} maxLength={MODERATION_LIMITS.maxJustificationLength} placeholder="Explain the circumstances clearly and factually…" className="w-full rounded-lg bg-neutral-900 border border-neutral-700 p-3" required />
+            <button type="submit" disabled={justificationLoading || justificationContent.trim().length < MODERATION_LIMITS.minJustificationLength} className="rounded-lg bg-emerald-700 px-4 py-2 text-sm font-semibold disabled:opacity-50">{justificationLoading ? "Submitting…" : "Submit response"}</button>
           </form>
-        </div>
+        )}
 
-        {/* Appeal Submission Form */}
-        <div className="rounded-xl bg-neutral-950/80 border border-neutral-800 p-6 space-y-4">
-          <div className="flex items-center justify-between">
-            <h2 className="text-base font-semibold text-neutral-200">Submit an Appeal</h2>
-            <Badge variant="warning">Two-Moderator Review</Badge>
-          </div>
-          <p className="text-xs text-neutral-400">
-            If your account was blocked, you can request an independent appeal review. Under institutional policy, your
-            appeal will be evaluated by a different moderator than the one who initially reviewed your account.
-          </p>
-          <form onSubmit={handleAppealSubmit} className="space-y-4">
-            <div>
-              <label className="block text-xs font-medium text-neutral-400 mb-1">Report ID</label>
-              <input
-                type="text"
-                value={appealReportId}
-                onChange={(e) => setAppealReportId(e.target.value)}
-                placeholder="Enter the Report ID"
-                className="w-full rounded-xl bg-neutral-900 border border-neutral-800 px-3 py-2 text-sm text-neutral-100 focus:outline-none focus:border-accent-500"
-                required
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-neutral-400 mb-1">
-                Reason for Appeal (Min {MODERATION_LIMITS.minAppealReasonLength} chars)
-              </label>
-              <textarea
-                value={appealReason}
-                onChange={(e) => setAppealReason(e.target.value)}
-                rows={4}
-                maxLength={MODERATION_LIMITS.maxAppealReasonLength}
-                placeholder="Explain why the block should be reconsidered..."
-                className="w-full rounded-xl bg-neutral-900 border border-neutral-800 px-3 py-2 text-sm text-neutral-100 focus:outline-none focus:border-accent-500"
-                required
-              />
-            </div>
-
-            <Button
-              type="submit"
-              variant="primary"
-              disabled={loading || appealReason.trim().length < MODERATION_LIMITS.minAppealReasonLength}
-            >
-              {loading ? "Submitting..." : "Submit Formal Appeal"}
-            </Button>
+        {!loadingContext && !deactivated && context && context.appealable_reports.length > 0 && (
+          <form onSubmit={submitAppeal} className="rounded-xl bg-neutral-950 p-5 space-y-4">
+            <h2 className="font-semibold">Appeal a block</h2>
+            {context.appealable_reports.length > 1 && <select aria-label="Report to appeal" value={appealReportId} onChange={(event) => setAppealReportId(event.target.value)} className="w-full rounded-lg bg-neutral-900 border border-neutral-700 p-2">{context.appealable_reports.map((item) => <option key={item.id} value={item.id}>Block dated {new Date(item.created_at).toLocaleDateString()}</option>)}</select>}
+            <p className="text-sm text-neutral-400">Report reason: {context.appealable_reports.find((item) => item.id === appealReportId)?.reason}</p>
+            <textarea value={appealReason} onChange={(event) => setAppealReason(event.target.value)} rows={4} maxLength={MODERATION_LIMITS.maxAppealReasonLength} placeholder="Explain why the block should be reconsidered…" className="w-full rounded-lg bg-neutral-900 border border-neutral-700 p-3" required />
+            <button type="submit" disabled={appealLoading || appealReason.trim().length < MODERATION_LIMITS.minAppealReasonLength} className="rounded-lg bg-indigo-700 px-4 py-2 text-sm font-semibold disabled:opacity-50">{appealLoading ? "Submitting…" : "Submit appeal"}</button>
           </form>
-        </div>
-      </div>
-    </div>
+        )}
+      </section>
+    </main>
+  );
+}
+
+
+export default function BlockedPage() {
+  return (
+    <Suspense fallback={<main className="min-h-screen bg-neutral-950 text-neutral-100 flex items-center justify-center p-6"><p className="text-sm text-neutral-400">Loading account status...</p></main>}>
+      <BlockedContent />
+    </Suspense>
   );
 }

@@ -51,6 +51,12 @@ describe("Prompt 9: Selection, Invites, Waiting List, and Spots Test Suite", () 
       expect(isInviteExpired(expiresAt, afterDate)).toBe(true);
     });
 
+    it("treats missing or malformed expiry timestamps as expired", () => {
+      expect(isInviteExpired(null)).toBe(true);
+      expect(isInviteExpired(undefined)).toBe(true);
+      expect(isInviteExpired("not-a-timestamp")).toBe(true);
+    });
+
     it("verifies remaining spots calculation invariant", () => {
       // Invariant 4: Count drops ONLY on acceptance, not on selection!
       const headcount = 3;

@@ -5,19 +5,41 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import { collegeConfig } from "../../../college.config";
+import { isSignInEmailAllowedAction } from "@/server/actions/auth";
 
 function LoginContent() {
   const searchParams = useSearchParams();
   const error = searchParams.get("error");
   const errorCode = searchParams.get("error_code");
   const errorDescription = searchParams.get("error_description");
-  const attemptedEmail = searchParams.get("email");
 
   const [googleLoading, setGoogleLoading] = useState(false);
   const [emailLoading, setEmailLoading] = useState(false);
   const [actionError, setActionError] = useState<React.ReactNode | null>(null);
   const [emailInput, setEmailInput] = useState("");
   const [otpSent, setOtpSent] = useState(false);
+  const [cooldownSeconds, setCooldownSeconds] = useState(0);
+
+  React.useEffect(() => {
+    const supabase = createClient();
+    supabase.auth.getSession().then(({ data: { session } }) => {
+      if (session?.user) {
+        setActionError("You are already signed in. Redirecting...");
+        window.location.href = "/requests";
+      }
+    });
+
+    // Listen for auth events (e.g. after OAuth popup / hash redirect)
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
+      if ((event === "SIGNED_IN" || event === "USER_UPDATED") && session?.user) {
+        window.location.href = "/requests";
+      }
+    });
+
+    return () => {
+      subscription.unsubscribe();
+    };
+  }, []);
 
   const handleGoogleSignIn = async () => {
     try {
@@ -48,16 +70,26 @@ function LoginContent() {
     }
   };
 
+  React.useEffect(() => {
+    if (cooldownSeconds <= 0) return;
+    const timer = window.setTimeout(() => setCooldownSeconds((s) => Math.max(0, s - 1)), 1000);
+    return () => window.clearTimeout(timer);
+  }, [cooldownSeconds]);
+
   const handleEmailSignIn = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (cooldownSeconds > 0) {
+      setActionError(`Please wait ${cooldownSeconds}s before requesting another login link.`);
+      return;
+    }
     const cleanEmail = emailInput.trim().toLowerCase();
     if (!cleanEmail) {
       setActionError("Please enter your college email address.");
       return;
     }
 
-    if (!cleanEmail.endsWith(`@${collegeConfig.domain}`) && !(collegeConfig.allowedDomains || []).some(d => cleanEmail.endsWith(`@${d}`))) {
-      setActionError(`Please use a valid @${collegeConfig.domain} institutional email.`);
+    if (!(await isSignInEmailAllowedAction(cleanEmail))) {
+      setActionError(`Use a valid @${collegeConfig.domain} email address or an approved demo account.`);
       return;
     }
 
@@ -80,6 +112,7 @@ function LoginContent() {
         setActionError(otpError.message || "Could not send login link. Please try again.");
       } else {
         setOtpSent(true);
+        setCooldownSeconds(60);
       }
     } catch (err: unknown) {
       console.error("Email sign-in exception:", err);
@@ -102,15 +135,7 @@ function LoginContent() {
             Access Restricted to {collegeConfig.name}
           </p>
           <p className="mt-1 text-xs leading-5 text-red-700">
-            {attemptedEmail ? (
-              <>
-                The Google account <span className="font-mono font-semibold text-red-900">{attemptedEmail}</span> is not an authorized Rajalakshmi Engineering College email.
-              </>
-            ) : (
-              <>
-                Only verified <code className="rounded bg-red-100 px-1 py-0.5 font-semibold text-red-900">@{collegeConfig.domain}</code> accounts are allowed to log in.
-              </>
-            )}
+            Only verified <code className="rounded bg-red-100 px-1 py-0.5 font-semibold text-red-900">@{collegeConfig.domain}</code> accounts are allowed to log in.
           </p>
           <p className="mt-2 text-xs font-semibold text-red-800">
             Please switch to your college Google account and try again.
@@ -129,12 +154,14 @@ function LoginContent() {
     if (error === "auth_failed") {
       return "Unable to complete Google sign-in. Make sure Google provider is enabled in Supabase Authentication settings or use the Email Login option below.";
     }
-    if (!rawError) return null;
-    try {
-      return decodeURIComponent(rawError);
-    } catch {
-      return rawError;
+    if (error === "email_unverified") {
+      return "Please verify your email address before signing in.";
     }
+    if (error === "service_unavailable") {
+      return "Sign-in is temporarily unavailable. Please try again later.";
+    }
+    if (!rawError) return null;
+    return "Unable to complete sign-in. Please try again.";
   };
 
   const displayError = actionError || getErrorMessage();

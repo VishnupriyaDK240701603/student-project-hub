@@ -5,7 +5,11 @@ import Link from "next/link";
 import { Button, useToast } from "@/components/ui";
 import { CountdownBadge } from "@/components/invites/CountdownBadge";
 import { ResumePreviewModal } from "@/components/applications/ResumePreviewModal";
-import { withdrawApplication, type MyApplicationItem } from "@/server/actions/applications";
+import {
+  deleteOwnApplicationFilesAction,
+  withdrawApplication,
+  type MyApplicationItem,
+} from "@/server/actions/applications";
 import { acceptInviteAction, declineInviteAction } from "@/server/actions/invites";
 import { collegeConfig } from "../../../college.config";
 
@@ -33,7 +37,7 @@ export const MyApplicationCard: React.FC<MyApplicationCardProps> = ({
     collegeConfig.departments?.[code.toLowerCase()] || code.toUpperCase();
 
   const handleWithdraw = async () => {
-    if (!confirm("Are you sure you want to withdraw your application? This cannot be undone.")) {
+    if (!confirm("Withdraw this application and permanently delete its attached files? This cannot be undone.")) {
       return;
     }
     setLoadingAction("withdraw");
@@ -52,6 +56,29 @@ export const MyApplicationCard: React.FC<MyApplicationCardProps> = ({
         type: "error",
         title: "Withdrawal Failed",
         description: res.error || "Could not withdraw application.",
+      });
+    }
+  };
+
+  const handleDeleteFiles = async () => {
+    if (!confirm("Permanently delete all files attached to this application? This does not change your application or team status.")) {
+      return;
+    }
+    setLoadingAction("delete-files");
+    const result = await deleteOwnApplicationFilesAction(application.id);
+    setLoadingAction(null);
+    if (result.success) {
+      showToast({
+        type: "success",
+        title: "Files Deleted",
+        description: "Your application files have been permanently deleted.",
+      });
+      onRefresh();
+    } else {
+      showToast({
+        type: "error",
+        title: "Could Not Delete Files",
+        description: result.error || "Your application files could not be deleted.",
       });
     }
   };
@@ -152,6 +179,12 @@ export const MyApplicationCard: React.FC<MyApplicationCardProps> = ({
             Invite Expired
           </span>
         );
+      case "revoked":
+        return (
+          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-neutral-100 text-neutral-600 dark:bg-neutral-900 dark:text-neutral-400 border border-neutral-200 dark:border-neutral-800">
+            Invite Cancelled
+          </span>
+        );
       default:
         return (
           <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold bg-neutral-100 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300">
@@ -236,7 +269,17 @@ export const MyApplicationCard: React.FC<MyApplicationCardProps> = ({
         {/* Attached Resumes / Files */}
         {files.length > 0 && (
           <div className="space-y-1.5">
-            <p className="text-[10px] font-bold uppercase tracking-wider text-neutral-400">Attached Documents</p>
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-[10px] font-bold uppercase tracking-wider text-neutral-400">Attached Documents</p>
+              <button
+                type="button"
+                onClick={handleDeleteFiles}
+                disabled={Boolean(loadingAction)}
+                className="text-[11px] font-semibold text-rose-600 hover:underline disabled:opacity-50 dark:text-rose-400"
+              >
+                {loadingAction === "delete-files" ? "Deleting..." : "Delete my files"}
+              </button>
+            </div>
             <div className="flex items-center gap-2 flex-wrap">
               {files.map((f) => (
                 <button
@@ -282,6 +325,14 @@ export const MyApplicationCard: React.FC<MyApplicationCardProps> = ({
             >
               Decline
             </Button>
+            <button
+              type="button"
+              onClick={handleWithdraw}
+              disabled={Boolean(loadingAction)}
+              className="text-xs font-semibold text-rose-600 hover:underline disabled:opacity-50 dark:text-rose-400"
+            >
+              Withdraw
+            </button>
           </div>
         ) : status === "accepted" ? (
           <div className="flex items-center justify-between w-full gap-2">

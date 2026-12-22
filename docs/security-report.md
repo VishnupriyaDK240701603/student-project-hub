@@ -72,5 +72,5 @@ The application enforces the following HTTP security headers via `next.config.ts
 
 - **npm audit**: 0 vulnerabilities.
 - **Gitleaks / Secret Scanning**: 0 exposed credentials in git repository.
-- **Accepted Risk - Antivirus Upload Scanning**: In v1, file upload validation strictly inspects size limits (10MB), magic bytes (PDF, JPEG, PNG, Office ZIP containers), and blocks executables/scripts. Real-time antivirus scanning is implemented as a documented interface `MockFileScanner` intended for integration with the college's perimeter ICAP/ClamAV gateway upon deployment.
+- **Accepted Risk - Antivirus Upload Scanning**: In v1, file upload validation enforces the 10 MB limit, canonical MIME/extension matching, format signatures, required Office package entries, and executable blocking. Uploads are not scanned by a real antivirus engine; deploy an approved ICAP/ClamAV integration before representing uploaded files as malware-scanned.
 - **Human Security Review**: Scheduled with College IT prior to ingesting live student data.

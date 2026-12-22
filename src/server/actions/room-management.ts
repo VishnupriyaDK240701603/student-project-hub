@@ -1,6 +1,8 @@
 "use server";
 
-import { createServerSupabaseClient } from "@/lib/supabase/server";
+import { createAuthenticatedSupabaseClient } from "@/lib/supabase/authenticated-client";
+import { createAdminSupabaseClient } from "@/lib/supabase/server";
+import { insertTrustedNotification } from "@/lib/notifications/trusted-write";
 import {
   validateRemovalReason,
   sanitizeMemberPermissions,
@@ -33,28 +35,41 @@ export async function updateMemberPermissionsAction(
     can_edit_tasks?: boolean;
     can_set_deadlines?: boolean;
     can_invite_mentors?: boolean;
+    can_readd_members?: boolean;
   },
 ): Promise<ActionResult<{ updated: boolean }>> {
-  const supabase = await createServerSupabaseClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const { supabase, user } = await createAuthenticatedSupabaseClient();
 
   if (!user) {
     return { success: false, error: "Unauthorized: Please sign in." };
   }
 
-  const permissions = sanitizeMemberPermissions(permissionsInput);
+  const permissions = sanitizeMemberPermissions({
+    ...permissionsInput,
+    // Backward compat: if only invite mentor was used historically, do not auto-grant re-add.
+  });
+  const canReadd = Boolean((permissionsInput as { can_readd_members?: boolean }).can_readd_members ?? (permissions as unknown as { can_readd_members?: boolean }).can_readd_members ?? false);
 
-  // Try database stored procedure first
-  const { data: rpcRes, error: rpcError } = await supabase.rpc("update_member_permissions", {
+  // Try database stored procedure first (supports new + legacy signature)
+  let { data: rpcRes, error: rpcError } = await supabase.rpc("update_member_permissions", {
     p_room_id: roomId,
     p_lead_id: user.id,
     p_target_user_id: targetUserId,
     p_can_edit_tasks: permissions.can_edit_tasks,
     p_can_set_deadlines: permissions.can_set_deadlines,
     p_can_invite_mentors: permissions.can_invite_mentors,
+    p_can_readd_members: canReadd,
   });
+  if (rpcError && /p_can_readd_members|function .* does not exist|schema cache/i.test(rpcError.message || "")) {
+    ({ data: rpcRes, error: rpcError } = await supabase.rpc("update_member_permissions", {
+      p_room_id: roomId,
+      p_lead_id: user.id,
+      p_target_user_id: targetUserId,
+      p_can_edit_tasks: permissions.can_edit_tasks,
+      p_can_set_deadlines: permissions.can_set_deadlines,
+      p_can_invite_mentors: permissions.can_invite_mentors,
+    }));
+  }
 
   if (!rpcError && rpcRes) {
     const res = rpcRes as { success: boolean; error?: string };
@@ -83,21 +98,43 @@ export async function updateMemberPermissionsAction(
     return { success: false, error: "Lead permissions cannot be modified directly." };
   }
 
-  const { error: updateError } = await supabase
-    .from("room_members")
-    .update({
+  const admin = createAdminSupabaseClient();
+  if (!admin) return { success: false, error: "Supabase service-role credentials are required for permission updates." };
+  const updatePayload: Record<string, unknown> = {
       can_edit_tasks: permissions.can_edit_tasks,
       can_set_deadlines: permissions.can_set_deadlines,
       can_invite_mentors: permissions.can_invite_mentors,
+      can_readd_members: canReadd,
       updated_at: new Date().toISOString(),
-    })
+    };
+  let { data: changed, error: updateError } = await admin
+    .from("room_members")
+    .update(updatePayload)
     .eq("room_id", roomId)
     .eq("user_id", targetUserId)
-    .eq("status", "active");
+    .eq("status", "active")
+    .neq("role", "lead")
+    .neq("role", "mentor")
+    .select("id")
+    .maybeSingle();
+  if (updateError && /can_readd_members/i.test(updateError.message || "")) {
+    const { can_readd_members: _unusedCanReadd, ...legacyPayload } = updatePayload; void _unusedCanReadd;
+    ({ data: changed, error: updateError } = await admin
+      .from("room_members")
+      .update(legacyPayload)
+      .eq("room_id", roomId)
+      .eq("user_id", targetUserId)
+      .eq("status", "active")
+      .neq("role", "lead")
+      .neq("role", "mentor")
+      .select("id")
+      .maybeSingle());
+  }
 
   if (updateError) {
     return { success: false, error: updateError.message };
   }
+  if (!changed) return { success: false, error: "Active removable member not found." };
 
   // Insert room event
   await supabase.from("room_events").insert({
@@ -107,6 +144,7 @@ export async function updateMemberPermissionsAction(
     metadata: {
       target_user_id: targetUserId,
       ...permissions,
+      can_readd_members: canReadd,
     },
   });
 
@@ -118,6 +156,7 @@ export async function updateMemberPermissionsAction(
     metadata: {
       target_user_id: targetUserId,
       ...permissions,
+      can_readd_members: canReadd,
     },
   });
 
@@ -131,10 +170,7 @@ export async function offerLeadSwapAction(
   roomId: string,
   targetUserId: string,
 ): Promise<ActionResult<{ transferId: string }>> {
-  const supabase = await createServerSupabaseClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const { supabase, user } = await createAuthenticatedSupabaseClient();
 
   if (!user) {
     return { success: false, error: "Unauthorized: Please sign in." };
@@ -167,6 +203,16 @@ export async function offerLeadSwapAction(
     return { success: false, error: "Leadership can only be offered to active student team members." };
   }
 
+  const { data: existingPending } = await supabase
+    .from("lead_transfers")
+    .select("id")
+    .eq("room_id", roomId)
+    .in("status", ["applied", "selected"])
+    .maybeSingle();
+  if (existingPending) {
+    return { success: false, error: "There is already a pending leadership transfer for this room." };
+  }
+
   // Create lead transfer record (status = 'selected' for offer)
   const { data: transfer, error: insertError } = await supabase
     .from("lead_transfers")
@@ -185,7 +231,7 @@ export async function offerLeadSwapAction(
 
   // Send notification to teammate
   const projectTitle = (room.team_requests as unknown as { title: string })?.title || "Project Room";
-  await supabase.from("notifications").insert({
+  await insertTrustedNotification({
     user_id: targetUserId,
     type: "lead_swap_offered",
     title: "Leadership Offer Received",
@@ -213,10 +259,7 @@ export async function offerLeadSwapAction(
 export async function requestLeadSwapAction(
   roomId: string,
 ): Promise<ActionResult<{ transferId: string }>> {
-  const supabase = await createServerSupabaseClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const { supabase, user } = await createAuthenticatedSupabaseClient();
 
   if (!user) {
     return { success: false, error: "Unauthorized: Please sign in." };
@@ -248,6 +291,16 @@ export async function requestLeadSwapAction(
     return { success: false, error: "Only active student team members can request leadership." };
   }
 
+  const { data: existingPending } = await supabase
+    .from("lead_transfers")
+    .select("id")
+    .eq("room_id", roomId)
+    .in("status", ["applied", "selected"])
+    .maybeSingle();
+  if (existingPending) {
+    return { success: false, error: "There is already a pending leadership transfer for this room." };
+  }
+
   // Create lead transfer record (status = 'applied' for request)
   const { data: transfer, error: insertError } = await supabase
     .from("lead_transfers")
@@ -266,7 +319,7 @@ export async function requestLeadSwapAction(
 
   // Send notification to current lead
   const projectTitle = (room.team_requests as unknown as { title: string })?.title || "Project Room";
-  await supabase.from("notifications").insert({
+  await insertTrustedNotification({
     user_id: room.lead_id,
     type: "lead_swap_requested",
     title: "Leadership Request Received",
@@ -296,10 +349,7 @@ export async function respondToLeadSwapAction(
   transferId: string,
   accept: boolean,
 ): Promise<ActionResult<{ status: string; newLeadId?: string }>> {
-  const supabase = await createServerSupabaseClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const { supabase, user } = await createAuthenticatedSupabaseClient();
 
   if (!user) {
     return { success: false, error: "Unauthorized: Please sign in." };
@@ -344,7 +394,15 @@ export async function respondToLeadSwapAction(
   }
 
   if (!accept) {
-    await supabase.from("lead_transfers").update({ status: "rejected" }).eq("id", transferId);
+    const { data: rejectedRows } = await supabase
+      .from("lead_transfers")
+      .update({ status: "rejected" })
+      .eq("id", transferId)
+      .in("status", ["applied", "selected"])
+      .select("id");
+    if (!rejectedRows || rejectedRows.length === 0) {
+      return { success: false, error: "This leadership transfer is no longer pending." };
+    }
     await supabase.from("room_events").insert({
       room_id: transfer.room_id,
       actor_id: user.id,
@@ -357,18 +415,20 @@ export async function respondToLeadSwapAction(
   // Perform swap
   const newLeadId = transfer.target_lead_id;
   const oldLeadId = transfer.current_lead_id;
+  const admin = createAdminSupabaseClient();
+  if (!admin) return { success: false, error: "Supabase service-role credentials are required for leadership changes." };
 
   // A. Room update
   await supabase.from("rooms").update({ lead_id: newLeadId, updated_at: new Date().toISOString() }).eq("id", transfer.room_id);
 
   // B. Team requests update (moves request ownership, applicants and waitlist)
-  await supabase
+  await admin
     .from("team_requests")
     .update({ lead_id: newLeadId, updated_at: new Date().toISOString() })
     .or(`room_id.eq.${transfer.room_id},id.eq.${transfer.rooms.request_id}`);
 
   // C. Old lead becomes regular member
-  await supabase
+  await admin
     .from("room_members")
     .update({
       role: "member",
@@ -381,17 +441,28 @@ export async function respondToLeadSwapAction(
     .eq("user_id", oldLeadId);
 
   // D. New lead becomes lead
-  await supabase
-    .from("room_members")
-    .update({
+  const newLeadUpdate: Record<string, unknown> = {
       role: "lead",
       can_edit_tasks: true,
       can_set_deadlines: true,
       can_invite_mentors: true,
+      can_readd_members: true,
       updated_at: new Date().toISOString(),
-    })
+    };
+  const { error: newLeadErr } = await admin
+    .from("room_members")
+    .update(newLeadUpdate)
     .eq("room_id", transfer.room_id)
     .eq("user_id", newLeadId);
+  if (newLeadErr && /can_readd_members/i.test(newLeadErr.message || "")) {
+    const { can_readd_members: _unusedCanReadd, ...legacy } = newLeadUpdate;
+    void _unusedCanReadd;
+    await admin
+      .from("room_members")
+      .update(legacy)
+      .eq("room_id", transfer.room_id)
+      .eq("user_id", newLeadId);
+  }
 
   // E. Mark transfer accepted
   await supabase.from("lead_transfers").update({ status: "accepted" }).eq("id", transferId);
@@ -433,10 +504,7 @@ export async function removeMemberAction(
   targetUserId: string,
   reason: string,
 ): Promise<ActionResult<{ removed: boolean }>> {
-  const supabase = await createServerSupabaseClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const { supabase, user } = await createAuthenticatedSupabaseClient();
 
   if (!user) {
     return { success: false, error: "Unauthorized: Please sign in." };
@@ -484,7 +552,9 @@ export async function removeMemberAction(
   }
 
   // Update room member to removed
-  const { error: updateError } = await supabase
+  const admin = createAdminSupabaseClient();
+  if (!admin) return { success: false, error: "Supabase service-role credentials are required to remove a room member." };
+  const { data: changed, error: updateError } = await admin
     .from("room_members")
     .update({
       status: "removed",
@@ -493,11 +563,16 @@ export async function removeMemberAction(
     })
     .eq("room_id", roomId)
     .eq("user_id", targetUserId)
-    .eq("status", "active");
+    .eq("status", "active")
+    .neq("role", "lead")
+    .neq("role", "mentor")
+    .select("id")
+    .maybeSingle();
 
   if (updateError) {
     return { success: false, error: updateError.message };
   }
+  if (!changed) return { success: false, error: "Active removable member not found." };
 
   // Post to room_events feed visible to all members
   await supabase.from("room_events").insert({
@@ -511,7 +586,7 @@ export async function removeMemberAction(
   });
 
   // Notify removed member
-  await supabase.from("notifications").insert({
+  await insertTrustedNotification({
     user_id: targetUserId,
     type: "room_member_removed",
     title: "Removed from Project Room",
@@ -539,10 +614,7 @@ export async function removeMemberAction(
 export async function leaveRoomAction(
   roomId: string,
 ): Promise<ActionResult<{ left: boolean }>> {
-  const supabase = await createServerSupabaseClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const { supabase, user } = await createAuthenticatedSupabaseClient();
 
   if (!user) {
     return { success: false, error: "Unauthorized: Please sign in." };
@@ -554,54 +626,11 @@ export async function leaveRoomAction(
     p_user_id: user.id,
   });
 
-  if (!rpcError && rpcRes) {
-    const res = rpcRes as { success: boolean; error?: string };
-    if (!res.success) {
-      return { success: false, error: res.error };
-    }
-    return { success: true, data: { left: true } };
+  if (rpcError) return { success: false, error: rpcError.message };
+  const result = rpcRes as { success?: boolean; error?: string } | null;
+  if (!result?.success) {
+    return { success: false, error: result?.error || "Could not leave the project room." };
   }
-
-  // Fallback
-  const { data: room } = await supabase.from("rooms").select("lead_id").eq("id", roomId).single();
-  if (room?.lead_id === user.id) {
-    const { count } = await supabase
-      .from("room_members")
-      .select("id", { count: "exact" })
-      .eq("room_id", roomId)
-      .neq("user_id", user.id)
-      .eq("status", "active")
-      .neq("role", "mentor");
-
-    if (count && count > 0) {
-      return { success: false, error: "Project lead must transfer leadership to another member before leaving." };
-    }
-  }
-
-  const { error: updateError } = await supabase
-    .from("room_members")
-    .update({ status: "left", updated_at: new Date().toISOString() })
-    .eq("room_id", roomId)
-    .eq("user_id", user.id);
-
-  if (updateError) {
-    return { success: false, error: updateError.message };
-  }
-
-  await supabase.from("room_events").insert({
-    room_id: roomId,
-    actor_id: user.id,
-    event_type: "member_left",
-    metadata: { user_id: user.id },
-  });
-
-  await supabase.from("audit_log").insert({
-    actor_id: user.id,
-    action: "room.member_left",
-    target: roomId,
-    metadata: { user_id: user.id },
-  });
-
   return { success: true, data: { left: true } };
 }
 
@@ -613,10 +642,7 @@ export async function reAddMemberAction(
   roomId: string,
   targetUserId: string,
 ): Promise<ActionResult<{ readded: boolean }>> {
-  const supabase = await createServerSupabaseClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const { supabase, user } = await createAuthenticatedSupabaseClient();
 
   if (!user) {
     return { success: false, error: "Unauthorized: Please sign in." };
@@ -638,7 +664,7 @@ export async function reAddMemberAction(
   }
 
   // 2. Fallback validation and restoration
-  const { data: room } = await supabase.from("rooms").select("*, team_requests(id)").eq("id", roomId).single();
+  const { data: room } = await supabase.from("rooms").select("id, lead_id, request_id").eq("id", roomId).single();
   if (!room) return { success: false, error: "Project room not found." };
 
   const { data: actorMember } = await supabase
@@ -674,7 +700,7 @@ export async function reAddMemberAction(
   const { data: acceptedApp } = await supabase
     .from("applications")
     .select("id")
-    .or(`request_id.eq.${room.request_id}`)
+    .eq("request_id", room.request_id)
     .eq("applicant_id", targetUserId)
     .eq("status", "accepted")
     .maybeSingle();
@@ -685,16 +711,19 @@ export async function reAddMemberAction(
     return { success: false, error: eligibility.error };
   }
 
-  await supabase
+  const admin = createAdminSupabaseClient();
+  if (!admin) return { success: false, error: "Supabase service-role credentials are required to re-add a room member." };
+  const { data: restored, error: restoreError } = await admin
     .from("room_members")
     .upsert({
       room_id: roomId,
       user_id: targetUserId,
-      role: "member",
       status: "active",
       removed_reason: null,
       updated_at: new Date().toISOString(),
-    }, { onConflict: "room_id,user_id" });
+    }, { onConflict: "room_id,user_id" }).select("id").maybeSingle();
+  if (restoreError) return { success: false, error: restoreError.message };
+  if (!restored) return { success: false, error: "Eligible room membership could not be restored." };
 
   await supabase.from("room_events").insert({
     room_id: roomId,
@@ -703,7 +732,7 @@ export async function reAddMemberAction(
     metadata: { user_id: targetUserId, readded_by: user.id },
   });
 
-  await supabase.from("notifications").insert({
+  await insertTrustedNotification({
     user_id: targetUserId,
     type: "room_member_readded",
     title: "Re-added to Project Room",
@@ -727,10 +756,7 @@ export async function reAddMemberAction(
 export async function getRoomEventsAction(
   roomId: string,
 ): Promise<ActionResult<RoomEventWithActor[]>> {
-  const supabase = await createServerSupabaseClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const { supabase, user } = await createAuthenticatedSupabaseClient();
 
   if (!user) {
     return { success: false, error: "Unauthorized" };
@@ -756,10 +782,7 @@ export async function getRoomEventsAction(
 export async function getPendingLeadSwapAction(
   roomId: string,
 ): Promise<ActionResult<LeadTransfer | null>> {
-  const supabase = await createServerSupabaseClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const { supabase, user } = await createAuthenticatedSupabaseClient();
 
   if (!user) {
     return { success: false, error: "Unauthorized" };
@@ -786,19 +809,35 @@ export async function getPendingLeadSwapAction(
  */
 export async function getRoomEligibleReAddCandidatesAction(
   roomId: string,
-): Promise<ActionResult<Array<{ id: string; display_name: string; department: string; status: string; removed_reason: string | null }>>> {
-  const supabase = await createServerSupabaseClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+): Promise<ActionResult<Array<{ id: string; display_name: string; department: string; status: string }>>> {
+  const { supabase, user } = await createAuthenticatedSupabaseClient();
 
   if (!user) {
     return { success: false, error: "Unauthorized" };
   }
 
+  const { data: room, error: roomError } = await supabase
+    .from("rooms")
+    .select("id, lead_id, request_id")
+    .eq("id", roomId)
+    .maybeSingle();
+  if (roomError || !room) return { success: false, error: "Project room not found." };
+
+  const { data: actorMember, error: memberError } = await supabase
+    .from("room_members")
+    .select("status, can_invite_mentors, can_readd_members")
+    .eq("room_id", roomId)
+    .eq("user_id", user.id)
+    .maybeSingle();
+  if (memberError) return { success: false, error: memberError.message };
+  const canReadd = room.lead_id === user.id || Boolean((actorMember as { can_readd_members?: boolean } | null)?.can_readd_members);
+  if (!canReadd || actorMember?.status !== "active") {
+    return { success: false, error: "Only the project lead or an authorized member can view re-add candidates." };
+  }
+
   const { data, error } = await supabase
     .from("room_members")
-    .select("user_id, status, removed_reason, profiles:user_id(id, display_name, department, is_blocked)")
+    .select("user_id, status, role, profiles:user_id(id, display_name, department, is_blocked)")
     .eq("room_id", roomId)
     .in("status", ["left", "removed"]);
 
@@ -809,7 +848,7 @@ export async function getRoomEligibleReAddCandidatesAction(
   const eligible = (data || [])
     .filter((m) => {
       const p = m.profiles as unknown as { is_blocked: boolean };
-      return p && !p.is_blocked;
+      return p && !p.is_blocked && m.role !== "mentor";
     })
     .map((m) => {
       const p = m.profiles as unknown as { id: string; display_name: string; department: string };
@@ -818,9 +857,17 @@ export async function getRoomEligibleReAddCandidatesAction(
         display_name: p.display_name,
         department: p.department,
         status: m.status,
-        removed_reason: m.removed_reason,
       };
     });
 
-  return { success: true, data: eligible };
+  const { data: acceptedApps, error: acceptedError } = await supabase
+    .from("applications")
+    .select("applicant_id")
+    .eq("request_id", room.request_id)
+    .eq("status", "accepted");
+  if (acceptedError) return { success: false, error: acceptedError.message };
+  const accepted = new Set((acceptedApps ?? []).map((app) => app.applicant_id));
+  const eligibleAccepted = eligible.filter((candidate) => accepted.has(candidate.id));
+
+  return { success: true, data: eligibleAccepted };
 }

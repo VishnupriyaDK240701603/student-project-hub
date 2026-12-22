@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 // Mock Supabase server client
 const mockFrom = vi.fn();
 const mockRpc = vi.fn();
+const mockAuthenticatedClient = vi.hoisted(() => vi.fn());
 const mockStorage = {
   from: vi.fn(() => ({
     upload: vi.fn().mockResolvedValue({ error: null }),
@@ -20,13 +21,16 @@ vi.mock("@/lib/supabase/server", () => ({
   createServerSupabaseClient: vi.fn(() =>
     Promise.resolve({
       auth: {
-        getUser: vi.fn().mockResolvedValue({ data: { user: mockUser } }),
+        getClaims: vi.fn().mockResolvedValue({ data: { claims: { sub: mockUser.id } } }),
       },
       from: mockFrom,
       rpc: mockRpc,
       storage: mockStorage,
     }),
   ),
+}));
+vi.mock("@/lib/supabase/authenticated-client", () => ({
+  createAuthenticatedSupabaseClient: mockAuthenticatedClient,
 }));
 
 interface MockChain {
@@ -67,6 +71,10 @@ function createMockChain(data: unknown = null, error: unknown = null): MockChain
 describe("Chat Server Actions", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockAuthenticatedClient.mockResolvedValue({
+      supabase: { from: mockFrom, rpc: mockRpc, storage: mockStorage },
+      user: mockUser,
+    });
   });
 
   describe("sendMessageAction", () => {
@@ -179,6 +187,40 @@ describe("Chat Server Actions", () => {
 
       expect(result.success).toBe(false);
       expect(result.error).toContain("required");
+    });
+
+    it("inserts room-scoped reactions for filtered realtime delivery", async () => {
+      const messageChain = createMockChain({ room_id: "room-1" });
+      const memberChain = createMockChain({ role: "member" });
+      const reactionInsertChain = createMockChain({
+        id: "reaction-1",
+        message_id: "msg-1",
+        room_id: "room-1",
+        user_id: mockUser.id,
+        emoji: "👍",
+      });
+      const reactionLookupChain = createMockChain(null);
+      mockFrom.mockImplementation((table: string) => {
+        if (table === "messages") return messageChain;
+        if (table === "room_members") return memberChain;
+        if (table === "reactions") {
+          return mockFrom.mock.calls.filter(([calledTable]) => calledTable === "reactions").length === 1
+            ? reactionLookupChain
+            : reactionInsertChain;
+        }
+        return createMockChain();
+      });
+
+      const { toggleReactionAction } = await import("@/server/actions/chat");
+      const result = await toggleReactionAction("msg-1", "👍");
+
+      expect(result.success).toBe(true);
+      expect(reactionInsertChain.insert).toHaveBeenCalledWith({
+        message_id: "msg-1",
+        room_id: "room-1",
+        user_id: mockUser.id,
+        emoji: "👍",
+      });
     });
   });
 

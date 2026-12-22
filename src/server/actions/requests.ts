@@ -1,15 +1,17 @@
 "use server";
 
-import { createServerSupabaseClient } from "@/lib/supabase/server";
+import { createAuthenticatedSupabaseClient } from "@/lib/supabase/authenticated-client";
 import { APP_LIMITS } from "@/config/limits";
 import { sanitizeText } from "@/lib/sanitize";
+import { collegeConfig } from "../../../college.config";
+import { studyLevelToAdmissionYear } from "@/lib/academic-year";
 import {
   validateRequestData,
   type CreateRequestInput,
   type RequestFeedFilter,
   type ActionResult,
 } from "@/lib/requests-validation";
-import type { TeamRequest, GenderEnum } from "@/types/database.types";
+import type { TeamRequest } from "@/types/database.types";
 
 export type { CreateRequestInput, RequestFeedFilter, ActionResult };
 
@@ -20,49 +22,22 @@ export type { CreateRequestInput, RequestFeedFilter, ActionResult };
 export async function createTeamRequest(
   input: CreateRequestInput,
 ): Promise<ActionResult<TeamRequest>> {
-  const supabase = await createServerSupabaseClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const { supabase, user } = await createAuthenticatedSupabaseClient();
 
   if (!user) {
     return { success: false, error: "Unauthorized: Please sign in." };
   }
 
   // Check user kind: staff cannot create student project requests
-  let { data: profile } = await supabase
+  const { data: profile, error: profileError } = await supabase
     .from("profiles")
     .select("kind, department, is_blocked, is_deactivated")
     .eq("id", user.id)
     .maybeSingle();
 
-  if (!profile) {
-    // Auto-provision profile as student for logged-in user
-    const email = user.email || "";
-    const emailPrefix = email.split("@")[0] || "User";
-    const displayName = user.user_metadata?.full_name || emailPrefix;
-
-    const { data: newProf } = await supabase
-      .from("profiles")
-      .upsert({
-        id: user.id,
-        email,
-        display_name: displayName,
-        kind: "student",
-        admission_year: 2023,
-        department: "CSE",
-        gender: "prefer_not_to_say",
-        consent_version: "v1.0",
-      })
-      .select("kind, department, is_blocked, is_deactivated")
-      .maybeSingle();
-
-    if (newProf) {
-      profile = newProf;
-    }
-  }
-
-  if (!profile || profile.kind !== "student") {
+  if (profileError) return { success: false, error: profileError.message };
+  if (!profile) return { success: false, error: "Complete your profile before creating a request." };
+  if (profile.kind !== "student") {
     return { success: false, error: "Only students can create team requests." };
   }
 
@@ -103,6 +78,11 @@ export async function createTeamRequest(
       description: validation.sanitized.description,
       role_needed: validation.sanitized.role_needed,
       headcount: validation.sanitized.headcount,
+      // Keep the capacity contract aligned with the request's available spots.
+      // Older requests use 1..headcount, so new requests must set both required
+      // columns explicitly instead of relying on database defaults.
+      min_capacity: 1,
+      max_capacity: validation.sanitized.headcount,
       department: profile.department || "CSE",
       tags: validation.sanitized.tags,
       filter_years: validation.sanitized.filter_years,
@@ -115,6 +95,15 @@ export async function createTeamRequest(
     .single();
 
   if (insertError || !request) {
+    if (
+      insertError?.code === "23514" &&
+      insertError.message.includes("Maximum of 3 open team requests allowed")
+    ) {
+      return {
+        success: false,
+        error: `You already have ${APP_LIMITS.maxOpenRequestsPerLead} open requests. Close an existing request before creating a new one.`,
+      };
+    }
     return { success: false, error: insertError?.message || "Failed to create request." };
   }
 
@@ -129,109 +118,101 @@ export async function createTeamRequest(
 export async function getTeamRequestsFeed(
   filters: RequestFeedFilter = {},
 ): Promise<ActionResult<{ requests: TeamRequest[]; total: number }>> {
-  const supabase = await createServerSupabaseClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const { supabase, user } = await createAuthenticatedSupabaseClient();
 
   if (!user) {
     return { success: false, error: "Unauthorized: Please sign in." };
   }
 
-  const page = filters.page || 1;
-  const limit = filters.limit || 12;
+  if (!filters || typeof filters !== "object" || Array.isArray(filters)) {
+    return { success: false, error: "Request feed filters are invalid." };
+  }
+  if (
+    (filters.search !== undefined && typeof filters.search !== "string") ||
+    (filters.department !== undefined && typeof filters.department !== "string") ||
+    (filters.year !== undefined && typeof filters.year !== "number") ||
+    (filters.gender !== undefined && typeof filters.gender !== "string") ||
+    (filters.tag !== undefined && typeof filters.tag !== "string") ||
+    (filters.resumeRequired !== undefined && typeof filters.resumeRequired !== "boolean") ||
+    (filters.page !== undefined && typeof filters.page !== "number") ||
+    (filters.limit !== undefined && typeof filters.limit !== "number")
+  ) {
+    return { success: false, error: "One or more request feed filters have an invalid type." };
+  }
+
+  const page = Number.isInteger(filters.page) && (filters.page || 0) > 0 ? filters.page! : 1;
+  const limit = Number.isInteger(filters.limit) && (filters.limit || 0) > 0 && filters.limit! <= 50
+    ? filters.limit!
+    : 12;
   const offset = (page - 1) * limit;
+  const department = filters.department?.trim().toLowerCase();
+  const tag = filters.tag?.trim();
+  const validDepartments = Object.keys(collegeConfig.departments || {});
+  if (department && department !== "all" && !validDepartments.includes(department)) {
+    return { success: false, error: "The selected department filter is invalid." };
+  }
+  if (
+    filters.year !== undefined &&
+    (!Number.isInteger(filters.year) ||
+      !Array.from({ length: collegeConfig.courseYears }, (_, index) => studyLevelToAdmissionYear(index + 1))
+        .includes(filters.year))
+  ) {
+    return { success: false, error: "The selected year filter is invalid." };
+  }
+  if (filters.gender !== undefined && !["female", "male"].includes(filters.gender)) {
+    return { success: false, error: "The selected gender filter is invalid." };
+  }
+  if (filters.resumeRequired !== undefined && typeof filters.resumeRequired !== "boolean") {
+    return { success: false, error: "The resume filter must be true or false." };
+  }
 
   let query = supabase
     .from("team_requests")
-    .select("*, profiles:lead_id(display_name, department, admission_year)", {
-      count: "exact",
-    })
+    .select("*, profiles:lead_id(display_name, department, admission_year)", { count: "exact" })
     .eq("status", "open")
     .neq("lead_id", user.id)
     .order("created_at", { ascending: false })
     .range(offset, offset + limit - 1);
+  const filterGroups: string[] = [];
 
   if (filters.search && filters.search.trim().length > 0) {
-    const term = `%${sanitizeText(filters.search.trim())}%`;
-    query = query.ilike("title", term);
+    const term = sanitizeText(filters.search.trim()).replace(/[\\%_]/g, "\\$&");
+    query = query.ilike("search_text", `%${term}%`);
+  }
+  if (department && department !== "all") {
+    const departmentCode = department.toUpperCase();
+    filterGroups.push(`or(department.ilike.${departmentCode},filter_departments.cs.{${department}})`);
+  }
+  if (filters.year !== undefined) {
+    filterGroups.push(`or(filter_years.eq.{},filter_years.cs.{${filters.year}})`);
+  }
+  if (filters.gender !== undefined) {
+    filterGroups.push(`or(filter_genders.eq.{},filter_genders.cs.{${filters.gender}})`);
+  }
+  if (filterGroups.length > 0) {
+    query = query.or(`and(${filterGroups.join(",")})`);
+  }
+  if (tag) {
+    const safeTag = sanitizeText(tag).replace(/[\%_(),]/g, " ").trim();
+    if (safeTag) {
+      query = query.contains("tags", [safeTag]);
+    }
+  }
+  if (filters.resumeRequired) {
+    query = query.eq("resume_required", true);
   }
 
-  // Fetch user profile (kind, department, admission_year, gender) and main feed query in parallel
-  const [profileRes, feedRes] = await Promise.all([
-    supabase
-      .from("profiles")
-      .select("kind, department, admission_year, gender")
-      .eq("id", user.id)
-      .maybeSingle(),
-    query,
-  ]);
-
-  const userProfile = profileRes.data;
-
-  // Invariant: Staff accounts CANNOT browse the requests feed
-  if (userProfile?.kind === "staff") {
-    return {
-      success: true,
-      data: { requests: [], total: 0 },
-    };
-  }
-
+  // RLS enforces student and request-filter eligibility in the database.
+  const feedRes = await query;
   if (feedRes.error) {
     return { success: false, error: feedRes.error.message };
   }
 
-  const rawRequests = (feedRes.data || []) as unknown as TeamRequest[];
-  const userDept = userProfile?.department ? userProfile.department.toLowerCase() : null;
-  const userYear = userProfile?.admission_year ?? null;
-  const userGender = userProfile?.gender ?? null;
-
-  // Filter requests so students ONLY see requests for which their department/year/gender is eligible
-  const eligibleRequests = rawRequests.filter((req) => {
-    // 1. Department eligibility: if request specifies filter_departments, student's department MUST be listed
-    if (userDept && req.filter_departments && req.filter_departments.length > 0) {
-      const allowedDepts = req.filter_departments.map((d) => d.toLowerCase());
-      if (!allowedDepts.includes(userDept)) {
-        return false;
-      }
-    }
-
-    // 2. Year eligibility: if request specifies filter_years, student's admission year MUST be listed
-    if (userYear !== null && req.filter_years && req.filter_years.length > 0) {
-      if (!req.filter_years.includes(userYear)) {
-        return false;
-      }
-    }
-
-    // 3. Gender eligibility: if request specifies filter_genders, student's gender MUST match
-    if (userGender && req.filter_genders && req.filter_genders.length > 0) {
-      if (userGender === "other" || userGender === "prefer_not_to_say") {
-        return false;
-      }
-      if (!req.filter_genders.includes(userGender as GenderEnum)) {
-        return false;
-      }
-    }
-
-    // 4. UI Dropdown Department Filter (if explicit department filter is selected)
-    if (filters.department && filters.department !== "all") {
-      const selectedDept = filters.department.toLowerCase();
-      const leadProfileDept = ((req as unknown as { profiles?: { department?: string } }).profiles?.department || "").toLowerCase();
-      const reqFilterDepts = (req.filter_departments || []).map((d) => d.toLowerCase());
-      const matches = leadProfileDept === selectedDept || reqFilterDepts.includes(selectedDept);
-      if (!matches) {
-        return false;
-      }
-    }
-
-    return true;
-  });
-
   return {
     success: true,
     data: {
-      requests: eligibleRequests,
-      total: eligibleRequests.length,
+      requests: (feedRes.data || []) as unknown as TeamRequest[],
+      total: feedRes.count || 0,
     },
   };
 }
@@ -240,10 +221,7 @@ export async function getTeamRequestsFeed(
  * Fetch requests created by the current lead
  */
 export async function getMyTeamRequests(): Promise<ActionResult<TeamRequest[]>> {
-  const supabase = await createServerSupabaseClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const { supabase, user } = await createAuthenticatedSupabaseClient();
 
   if (!user) {
     return { success: false, error: "Unauthorized" };
@@ -257,7 +235,7 @@ export async function getMyTeamRequests(): Promise<ActionResult<TeamRequest[]>> 
       .order("created_at", { ascending: false }),
     supabase
       .from("rooms")
-      .select("id, initial_request_id")
+      .select("id, request_id")
       .eq("lead_id", user.id),
   ]);
 
@@ -266,7 +244,7 @@ export async function getMyTeamRequests(): Promise<ActionResult<TeamRequest[]>> 
   }
 
   const originalRequestByRoom = new Map(
-    (roomsRes.data || []).map((room) => [room.id, room.initial_request_id] as const),
+    (roomsRes.data || []).map((room) => [room.id, room.request_id] as const),
   );
   const requests = (requestsRes.data || []).filter((request) =>
     !request.room_id || originalRequestByRoom.get(request.room_id) === request.id,

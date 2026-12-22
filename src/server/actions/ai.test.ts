@@ -3,16 +3,22 @@ import type { AiProvider } from "@/lib/ai/provider";
 
 // Mock Supabase server client
 const mockFrom = vi.fn();
-const mockGetUser = vi.fn().mockResolvedValue({
-  data: { user: { id: "user-ai-test-1", email: "2024cs01@rajlakshmi.edu.in" } },
+const mockRpc = vi.fn();
+const mockGetClaims = vi.fn().mockResolvedValue({
+  data: { claims: { sub: "user-ai-test-1", email: "2024cs01@rajlakshmi.edu.in" } },
   error: null,
 });
+const mockAuthenticatedClient = vi.hoisted(() => vi.fn());
 
 vi.mock("@/lib/supabase/server", () => ({
   createServerSupabaseClient: vi.fn().mockResolvedValue({
-    auth: { getUser: mockGetUser },
+    auth: { getClaims: mockGetClaims },
     from: mockFrom,
+    rpc: mockRpc,
   }),
+}));
+vi.mock("@/lib/supabase/authenticated-client", () => ({
+  createAuthenticatedSupabaseClient: mockAuthenticatedClient,
 }));
 
 interface MockChain {
@@ -52,6 +58,10 @@ function createMockChain(data: unknown = null, error: unknown = null): MockChain
 describe("AI Server Actions", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockAuthenticatedClient.mockResolvedValue({
+      supabase: { from: mockFrom, rpc: mockRpc },
+      user: { id: "user-ai-test-1" },
+    });
   });
 
   describe("askRoomAiAction", () => {
@@ -76,14 +86,10 @@ describe("AI Server Actions", () => {
         status: "active",
       });
 
-      // Usage row showing 20 queries used today
-      const usageChain = createMockChain({
-        query_count: 20,
-      });
+      mockRpc.mockResolvedValue({ data: null, error: { message: "Daily AI limit reached" } });
 
       mockFrom.mockImplementation((table: string) => {
         if (table === "room_members") return memberChain;
-        if (table === "ai_usage") return usageChain;
         return createMockChain();
       });
 
@@ -128,13 +134,10 @@ describe("AI Server Actions", () => {
         status: "active",
       });
 
-      const usageChain = createMockChain({
-        query_count: 5,
-      });
+      mockRpc.mockResolvedValue({ data: 6, error: null });
 
       mockFrom.mockImplementation((table: string) => {
         if (table === "room_members") return memberChain;
-        if (table === "ai_usage") return usageChain;
         return createMockChain();
       });
 

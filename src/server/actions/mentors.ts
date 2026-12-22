@@ -1,14 +1,15 @@
 "use server";
 
-import { createServerSupabaseClient } from "@/lib/supabase/server";
+import { createAdminSupabaseClient } from "@/lib/supabase/server";
+import { createAuthenticatedSupabaseClient } from "@/lib/supabase/authenticated-client";
 import { sanitizeText } from "@/lib/sanitize";
 import {
   validateMentorInviteInput,
   validateStaffPendingLimit,
-  isMentorInviteExpired,
 } from "@/lib/mentor-validation";
 import { dispatchNotificationEmail } from "@/lib/notifications/email-service";
 import { createSafePushPayload, sendWebPushNotification } from "@/lib/notifications/push-service";
+import { insertTrustedNotification } from "@/lib/notifications/trusted-write";
 import type { MentorInvite, Profile, TeamRequest } from "@/types/database.types";
 import type { ActionResult } from "./rooms";
 
@@ -36,10 +37,7 @@ export async function searchStaffAction(
   query: string = "",
   department?: string,
 ): Promise<ActionResult<StaffSearchResult[]>> {
-  const supabase = await createServerSupabaseClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const { supabase, user } = await createAuthenticatedSupabaseClient();
 
   if (!user) {
     return { success: false, error: "Unauthorized: Please sign in." };
@@ -106,10 +104,7 @@ export async function inviteStaffMentorAction(input: {
   expiryHours: number;
   note?: string;
 }): Promise<ActionResult<{ inviteId: string }>> {
-  const supabase = await createServerSupabaseClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const { supabase, user } = await createAuthenticatedSupabaseClient();
 
   if (!user) {
     return { success: false, error: "Unauthorized: Please sign in." };
@@ -186,54 +181,14 @@ export async function inviteStaffMentorAction(input: {
     p_note: input.note ? sanitizeText(input.note) : null,
   });
 
-  let inviteId: string;
-  if (!rpcError && rpcRes) {
-    const res = rpcRes as { success: boolean; invite_id?: string; error?: string };
-    if (!res.success) {
-      return { success: false, error: res.error };
-    }
-    inviteId = res.invite_id!;
-  } else {
-    // Fallback transactional insert
-    const { data: newInvite, error: insertError } = await supabase
-      .from("mentor_invites")
-      .insert({
-        request_id: room.request_id,
-        room_id: input.roomId,
-        staff_id: input.staffId,
-        invited_by: user.id,
-        status: "selected",
-        expires_at: validation.calculatedExpiresAt,
-        note: input.note ? sanitizeText(input.note) : null,
-      })
-      .select("id")
-      .single();
-
-    if (insertError || !newInvite) {
-      return { success: false, error: insertError?.message || "Failed to create mentor invitation." };
-    }
-    inviteId = newInvite.id;
-
-    // Send in-app notification to staff member
-    await supabase.from("notifications").insert({
-      user_id: input.staffId,
-      type: "mentor_invite_received",
-      title: "New Project Mentor Invitation",
-      body: `You have been invited to mentor "${room.team_requests?.title || "Project Room"}". Review in your Mentor Console.`,
-      link: "/staff/mentor-inbox",
-    });
-
-    // Write audit log
-    await supabase.from("audit_log").insert({
-      actor_id: user.id,
-      action: "mentor.invite_sent",
-      target: input.roomId,
-      metadata: {
-        invite_id: inviteId,
-        staff_id: input.staffId,
-      },
-    });
+  if (rpcError || !rpcRes) {
+    return { success: false, error: rpcError?.message || "Failed to create mentor invitation." };
   }
+  const result = rpcRes as { success: boolean; invite_id?: string; error?: string };
+  if (!result.success || !result.invite_id) {
+    return { success: false, error: result.error || "Failed to create mentor invitation." };
+  }
+  const inviteId = result.invite_id;
 
   // 5. Invariant 11: Transactional Email via Resend
   // Outside production, email is safely restricted to EMAIL_TEST_RECIPIENT
@@ -281,10 +236,7 @@ export async function inviteStaffMentorAction(input: {
 export async function getStaffMentorInvitesAction(
   statusFilter: "pending" | "accepted" | "rejected" | "expired" | "all" = "pending",
 ): Promise<ActionResult<MentorInviteWithDetails[]>> {
-  const supabase = await createServerSupabaseClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const { supabase, user } = await createAuthenticatedSupabaseClient();
 
   if (!user) {
     return { success: false, error: "Unauthorized: Please sign in." };
@@ -335,10 +287,7 @@ export async function respondToMentorInviteAction(
   inviteId: string,
   accept: boolean,
 ): Promise<ActionResult<{ status: string; roomId?: string }>> {
-  const supabase = await createServerSupabaseClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const { supabase, user } = await createAuthenticatedSupabaseClient();
 
   if (!user) {
     return { success: false, error: "Unauthorized: Please sign in." };
@@ -351,100 +300,13 @@ export async function respondToMentorInviteAction(
     p_accept: accept,
   });
 
-  if (!rpcError && rpcRes) {
-    const res = rpcRes as { success: boolean; status?: string; room_id?: string; error?: string };
-    if (!res.success) {
-      return { success: false, error: res.error };
-    }
-    return { success: true, data: { status: res.status || (accept ? "accepted" : "rejected"), roomId: res.room_id } };
+  if (rpcError || !rpcRes) {
+    return { success: false, error: rpcError?.message || "Could not respond to the mentor invitation." };
   }
 
-  // 2. Transactional fallback
-  const { data: invite, error: fetchError } = await supabase
-    .from("mentor_invites")
-    .select("*, team_requests(id, title)")
-    .eq("id", inviteId)
-    .single();
-
-  if (fetchError || !invite) {
-    return { success: false, error: "Mentor invitation not found." };
-  }
-
-  if (invite.staff_id !== user.id) {
-    return { success: false, error: "Unauthorized: This invitation is not addressed to you." };
-  }
-
-  if (invite.status !== "selected") {
-    return { success: false, error: `This invitation is no longer pending (status: ${invite.status}).` };
-  }
-
-  if (isMentorInviteExpired(invite.expires_at)) {
-    await supabase.from("mentor_invites").update({ status: "expired" }).eq("id", inviteId);
-    return { success: false, error: "This invitation has expired." };
-  }
-
-  let roomId = invite.room_id;
-  if (!roomId) {
-    const { data: room } = await supabase
-      .from("rooms")
-      .select("id")
-      .eq("request_id", invite.request_id)
-      .maybeSingle();
-    roomId = room?.id || null;
-  }
-
-  if (!accept) {
-    await supabase.from("mentor_invites").update({ status: "rejected" }).eq("id", inviteId);
-
-    // Notify inviter
-    await supabase.from("notifications").insert({
-      user_id: invite.invited_by,
-      type: "mentor_invite_declined",
-      title: "Mentor Invite Declined",
-      body: "The faculty member declined your invitation to mentor the project team.",
-      link: roomId ? `/rooms/${roomId}` : "/rooms",
-    });
-
-    return { success: true, data: { status: "rejected" } };
-  }
-
-  // Accepted flow
-  await supabase.from("mentor_invites").update({ status: "accepted" }).eq("id", inviteId);
-
-  if (roomId) {
-    // Add to room_members as role = 'mentor' with active status
-    await supabase.from("room_members").upsert(
-      {
-        room_id: roomId,
-        user_id: user.id,
-        role: "mentor",
-        status: "active",
-        can_edit_tasks: false,
-        can_set_deadlines: false,
-        can_invite_mentors: false,
-      },
-      { onConflict: "room_id,user_id" },
-    );
-
-    // Post to room_events
-    await supabase.from("room_events").insert({
-      room_id: roomId,
-      actor_id: user.id,
-      event_type: "mentor_joined",
-      metadata: { staff_id: user.id },
-    });
-
-    // Notify team members
-    await supabase.from("notifications").insert({
-      user_id: invite.invited_by,
-      type: "mentor_joined_team",
-      title: "Staff Mentor Joined Room!",
-      body: "A staff mentor has accepted your invitation and joined your project room.",
-      link: `/rooms/${roomId}`,
-    });
-  }
-
-  return { success: true, data: { status: "accepted", roomId: roomId || undefined } };
+  const res = rpcRes as { success: boolean; status?: string; room_id?: string; error?: string };
+  if (!res.success) return { success: false, error: res.error || "Could not respond to the mentor invitation." };
+  return { success: true, data: { status: res.status || (accept ? "accepted" : "rejected"), roomId: res.room_id } };
 }
 
 /**
@@ -454,7 +316,22 @@ export async function respondToMentorInviteAction(
 export async function expireStaleMentorInvitesAction(
   currentTime: Date = new Date(),
 ): Promise<ActionResult<{ expiredCount: number; expiredIds: string[] }>> {
-  const supabase = await createServerSupabaseClient();
+  const { supabase, user } = await createAuthenticatedSupabaseClient();
+  if (!user) return { success: false, error: "Unauthorized" };
+  if (!Number.isFinite(currentTime.getTime()) || currentTime.getTime() > Date.now() + 60_000) {
+    return { success: false, error: "Expiry time must be valid and cannot be in the future." };
+  }
+
+  const { data: role, error: roleError } = await supabase
+    .from("app_roles")
+    .select("role")
+    .eq("user_id", user.id)
+    .maybeSingle();
+  if (roleError) return { success: false, error: roleError.message };
+  if (!role || !["owner", "moderator"].includes(role.role)) {
+    return { success: false, error: "Only moderators can expire stale invitations." };
+  }
+
   const currentIso = currentTime.toISOString();
 
   // Try RPC
@@ -464,6 +341,7 @@ export async function expireStaleMentorInvitesAction(
 
   if (!rpcError && rpcRes) {
     const res = rpcRes as { success: boolean; expired_count?: number; expired_ids?: string[] };
+    if (!res.success) return { success: false, error: "The database rejected the expiry request." };
     return {
       success: true,
       data: {
@@ -473,22 +351,26 @@ export async function expireStaleMentorInvitesAction(
     };
   }
 
-  // Fallback
-  const { data: expiredList } = await supabase
+  const admin = createAdminSupabaseClient();
+  if (!admin) return { success: false, error: "Supabase service-role credentials are required for expiry fallback." };
+
+  const { data: expiredList, error: listError } = await admin
     .from("mentor_invites")
     .select("id, invited_by, room_id")
     .eq("status", "selected")
     .lte("expires_at", currentIso);
 
+  if (listError) return { success: false, error: listError.message };
   if (!expiredList || expiredList.length === 0) {
     return { success: true, data: { expiredCount: 0, expiredIds: [] } };
   }
 
   const ids = expiredList.map((i) => i.id);
-  await supabase.from("mentor_invites").update({ status: "expired" }).in("id", ids);
+  const { error: updateError } = await admin.from("mentor_invites").update({ status: "expired" }).in("id", ids);
+  if (updateError) return { success: false, error: updateError.message };
 
   for (const inv of expiredList) {
-    await supabase.from("notifications").insert({
+    await insertTrustedNotification({
       user_id: inv.invited_by,
       type: "mentor_invite_expired",
       title: "Mentor Invitation Expired",
@@ -510,10 +392,7 @@ export async function expireStaleMentorInvitesAction(
  * 6. Get Staff Pending Invites Count (For Header Badge on Staff Console)
  */
 export async function getStaffPendingInvitesCountAction(): Promise<ActionResult<number>> {
-  const supabase = await createServerSupabaseClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const { supabase, user } = await createAuthenticatedSupabaseClient();
 
   if (!user) {
     return { success: false, error: "Unauthorized" };

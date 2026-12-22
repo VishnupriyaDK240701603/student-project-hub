@@ -1,11 +1,12 @@
 "use server";
 
-import { createServerSupabaseClient } from "@/lib/supabase/server";
+import { createAuthenticatedSupabaseClient } from "@/lib/supabase/authenticated-client";
+import { createAdminSupabaseClient } from "@/lib/supabase/server";
 import { sanitizeText } from "@/lib/sanitize";
+import { APP_LIMITS } from "@/config/limits";
 import {
   validateUploadFile,
   generateSecureStoragePath,
-  MockFileScanner,
 } from "@/lib/storage/upload-validation";
 import type { Application, ApplicationFile } from "@/types/database.types";
 
@@ -16,7 +17,7 @@ export interface SubmitApplicationInput {
     name: string;
     type: string;
     size: number;
-    base64Data?: string; // For client upload passing
+    base64Data: string;
   };
 }
 
@@ -26,19 +27,142 @@ export interface ActionResult<T> {
   error?: string;
 }
 
+type AuthenticatedSupabaseClient = Awaited<
+  ReturnType<typeof createAuthenticatedSupabaseClient>
+>["supabase"];
+
+async function deleteIncompleteApplicationRecord(
+  applicationId: string,
+  applicantId: string,
+): Promise<string | null> {
+  const admin = createAdminSupabaseClient();
+  if (!admin) return "Service-role credentials are required to roll back the incomplete application.";
+
+  const { data, error } = await admin
+    .from("applications")
+    .delete()
+    .eq("id", applicationId)
+    .eq("applicant_id", applicantId)
+    .eq("status", "applied")
+    .select("id")
+    .maybeSingle();
+  if (error) return `Application rollback failed: ${error.message}`;
+  if (!data) return "Application rollback failed because the application is no longer pending.";
+  return null;
+}
+
+async function permanentlyDeleteApplicationFiles(
+  supabase: AuthenticatedSupabaseClient,
+  applicationId: string,
+): Promise<{ success: boolean; error?: string }> {
+  const { data: files, error: filesError } = await supabase
+    .from("application_files")
+    .select("storage_path")
+    .eq("application_id", applicationId);
+  if (filesError) {
+    return { success: false, error: `Could not load application file records: ${filesError.message}` };
+  }
+
+  const paths = (files || []).map((file) => file.storage_path);
+  if (paths.length) {
+    for (const bucket of ["application-files", "resumes"]) {
+      const { error: storageError } = await supabase.storage.from(bucket).remove(paths);
+      if (storageError) {
+        return { success: false, error: `Could not remove application files from ${bucket}: ${storageError.message}` };
+      }
+    }
+  }
+
+  if (paths.length) {
+    const { error: fileDeleteError } = await supabase
+      .from("application_files")
+      .delete()
+      .eq("application_id", applicationId);
+    if (fileDeleteError) {
+      return { success: false, error: `Could not delete application file records: ${fileDeleteError.message}` };
+    }
+  }
+
+  return { success: true };
+}
+
 /**
  * Submit an application to a team request
  */
 export async function submitApplication(
   input: SubmitApplicationInput,
 ): Promise<ActionResult<{ application: Application; file?: ApplicationFile }>> {
-  const supabase = await createServerSupabaseClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const { supabase, user } = await createAuthenticatedSupabaseClient();
 
   if (!user) {
     return { success: false, error: "Unauthorized: Please sign in." };
+  }
+
+  if (
+    !input ||
+    typeof input !== "object" ||
+    typeof input.requestId !== "string" ||
+    !input.requestId.trim() ||
+    (input.note !== undefined && typeof input.note !== "string")
+  ) {
+    return { success: false, error: "Application details are invalid." };
+  }
+
+  let fileBuffer: Buffer | null = null;
+  let validatedFile: { name: string; type: string; size: number } | null = null;
+  if (input.file !== undefined) {
+    if (
+      !input.file ||
+      typeof input.file !== "object" ||
+      typeof input.file.name !== "string" ||
+      typeof input.file.type !== "string" ||
+      typeof input.file.size !== "number" ||
+      typeof input.file.base64Data !== "string"
+    ) {
+      return { success: false, error: "The attachment details are invalid." };
+    }
+
+    const { base64Data } = input.file;
+    const maxBase64Length = Math.ceil(APP_LIMITS.maxFileSizeBytes / 3) * 4;
+    if (
+      !base64Data.length ||
+      base64Data.length > maxBase64Length ||
+      base64Data.length % 4 !== 0 ||
+      !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(base64Data)
+    ) {
+      return { success: false, error: "The attachment encoding is invalid or exceeds the 10 MB limit." };
+    }
+
+    const expectedDecodedLength =
+      (base64Data.length / 4) * 3 -
+      (base64Data.endsWith("==") ? 2 : base64Data.endsWith("=") ? 1 : 0);
+    if (expectedDecodedLength > APP_LIMITS.maxFileSizeBytes) {
+      return { success: false, error: "File size exceeds the 10 MB limit." };
+    }
+
+    fileBuffer = Buffer.from(base64Data, "base64");
+    if (
+      fileBuffer.length !== input.file.size ||
+      fileBuffer.length === 0 ||
+      fileBuffer.length > APP_LIMITS.maxFileSizeBytes
+    ) {
+      return { success: false, error: "The declared attachment size does not match its actual size." };
+    }
+
+    const validation = validateUploadFile(
+      input.file.name,
+      input.file.type,
+      fileBuffer.length,
+      new Uint8Array(fileBuffer.buffer, fileBuffer.byteOffset, fileBuffer.byteLength),
+    );
+    if (!validation.valid || !validation.sanitizedFilename || !validation.detectedType) {
+      return { success: false, error: validation.error || "Invalid file format or size." };
+    }
+    validatedFile = {
+      name: validation.sanitizedFilename,
+      type: validation.detectedType,
+      size: fileBuffer.length,
+    };
   }
 
   // 1. Check user profile
@@ -100,13 +224,16 @@ export async function submitApplication(
   }
 
   // 5. Invariant: One application per student per request
-  const { data: existingApp } = await supabase
+  const { data: existingApp, error: existingAppError } = await supabase
     .from("applications")
     .select("id, status")
     .eq("request_id", input.requestId)
     .eq("applicant_id", user.id)
     .maybeSingle();
 
+  if (existingAppError) {
+    return { success: false, error: "Could not verify whether you already applied." };
+  }
   if (existingApp && existingApp.status !== "withdrawn") {
     return { success: false, error: "You have already applied to this project request." };
   }
@@ -116,90 +243,85 @@ export async function submitApplication(
     return { success: false, error: "A resume or portfolio attachment is required for this request." };
   }
 
-  // 7. Validate file if provided
-  let fileBuffer: Buffer | null = null;
-  if (input.file) {
-    if (input.file.base64Data) {
-      fileBuffer = Buffer.from(input.file.base64Data, "base64");
-    }
-
-    const validation = validateUploadFile(
-      input.file.name,
-      input.file.type,
-      input.file.size,
-      fileBuffer ? new Uint8Array(fileBuffer.buffer, fileBuffer.byteOffset, Math.min(fileBuffer.length, 32)) : undefined,
-    );
-
-    if (!validation.valid) {
-      return { success: false, error: validation.error };
-    }
-
-    // Antivirus scanner check
-    const scanner = new MockFileScanner();
-    const scanResult = await scanner.scan(
-      fileBuffer ? new Uint8Array(fileBuffer) : new Uint8Array(),
-      input.file.name,
-    );
-    if (!scanResult.clean) {
-      return { success: false, error: `File failed security scan: ${scanResult.threat}` };
-    }
-  }
-
   const cleanNote = input.note ? sanitizeText(input.note).slice(0, 500) : null;
 
-  // 8. Create Application record
-  const { data: application, error: appError } = await supabase
-    .from("applications")
-    .insert({
-      request_id: input.requestId,
-      applicant_id: user.id,
-      note: cleanNote,
-      status: "applied",
-    })
-    .select()
-    .single();
+  let application: Application | null = null;
+  if (existingApp) {
+    const cleanup = await permanentlyDeleteApplicationFiles(supabase, existingApp.id);
+    if (!cleanup.success) return { success: false, error: cleanup.error };
 
-  if (appError || !application) {
-    return { success: false, error: appError?.message || "Failed to submit application." };
+    const { data: reactivatedId, error: reactivateError } = await supabase.rpc(
+      "reactivate_withdrawn_application",
+      {
+        p_application_id: existingApp.id,
+        p_note: cleanNote,
+      },
+    );
+    if (reactivateError || typeof reactivatedId !== "string") {
+      return {
+        success: false,
+        error: reactivateError?.message || "This application changed before it could be resubmitted.",
+      };
+    }
+
+    const { data: reactivated, error: reactivatedFetchError } = await supabase
+      .from("applications")
+      .select("*")
+      .eq("id", reactivatedId)
+      .single();
+    if (reactivatedFetchError || !reactivated) {
+      return {
+        success: false,
+        error: reactivatedFetchError?.message || "Could not reload the resubmitted application.",
+      };
+    }
+    application = reactivated as Application;
+  } else {
+    const { data: inserted, error: appError } = await supabase
+      .from("applications")
+      .insert({
+        request_id: input.requestId,
+        applicant_id: user.id,
+        note: cleanNote,
+        status: "applied",
+      })
+      .select()
+      .single();
+
+    if (appError?.code === "23505") {
+      return { success: false, error: "You have already applied to this project request." };
+    }
+    if (appError || !inserted) {
+      return { success: false, error: appError?.message || "Failed to submit application." };
+    }
+    application = inserted as Application;
   }
 
   // 9. Upload file if present
   let fileRecord: ApplicationFile | undefined;
-  if (input.file && fileBuffer) {
-    const storagePath = generateSecureStoragePath(application.id, input.file.name);
+  if (application && validatedFile && fileBuffer) {
+    const storagePath = generateSecureStoragePath(application.id, validatedFile.name);
 
     // Upload to private Supabase storage bucket
-    let { error: uploadError } = await supabase.storage
+    const { error: uploadError } = await supabase.storage
       .from("application-files")
       .upload(storagePath, fileBuffer, {
-        contentType: input.file.type,
+        contentType: validatedFile.type,
         upsert: false,
       });
 
-    // Auto-create bucket if missing in Supabase Storage and retry
-    if (
-      uploadError &&
-      (uploadError.message?.toLowerCase().includes("bucket not found") ||
-        (uploadError as unknown as { statusCode?: string }).statusCode === "404")
-    ) {
-      await supabase.storage.createBucket("application-files", {
-        public: false,
-        fileSizeLimit: 10485760, // 10MB
-      });
-
-      const retryResult = await supabase.storage
-        .from("application-files")
-        .upload(storagePath, fileBuffer, {
-          contentType: input.file.type,
-          upsert: true,
-        });
-
-      uploadError = retryResult.error;
-    }
-
     if (uploadError) {
-      // Rollback application record if upload fails
-      await supabase.from("applications").delete().eq("id", application.id);
+      const { error: cleanupError } = await supabase.storage.from("application-files").remove([storagePath]);
+      if (cleanupError) {
+        return {
+          success: false,
+          error: `Storage upload failed: ${uploadError.message}. Uploaded object cleanup failed: ${cleanupError.message}`,
+        };
+      }
+      const rollbackError = await deleteIncompleteApplicationRecord(application.id, user.id);
+      if (rollbackError) {
+        return { success: false, error: `Storage upload failed: ${uploadError.message}. ${rollbackError}` };
+      }
       return { success: false, error: `Storage upload failed: ${uploadError.message}` };
     }
 
@@ -210,17 +332,29 @@ export async function submitApplication(
         application_id: application.id,
         uploader_id: user.id,
         storage_path: storagePath,
-        file_name: input.file.name,
-        file_size_bytes: input.file.size,
-        mime_type: input.file.type || "application/octet-stream",
+        file_name: validatedFile.name,
+        file_size_bytes: fileBuffer.length,
+        mime_type: validatedFile.type,
       })
       .select()
       .single();
 
     if (fileDbError) {
       // Rollback application and storage file if DB metadata insertion fails
-      await supabase.storage.from("application-files").remove([storagePath]);
-      await supabase.from("applications").delete().eq("id", application.id);
+      const { error: cleanupError } = await supabase.storage.from("application-files").remove([storagePath]);
+      if (cleanupError) {
+        return {
+          success: false,
+          error: `Failed to save file metadata, and uploaded file cleanup failed: ${cleanupError.message}`,
+        };
+      }
+      const rollbackError = await deleteIncompleteApplicationRecord(application.id, user.id);
+      if (rollbackError) {
+        return {
+          success: false,
+          error: `Failed to save file metadata: ${fileDbError.message}. ${rollbackError}`,
+        };
+      }
       return { success: false, error: `Failed to save file metadata: ${fileDbError.message}` };
     }
 
@@ -232,7 +366,7 @@ export async function submitApplication(
   return {
     success: true,
     data: {
-      application: application as Application,
+      application,
       file: fileRecord,
     },
   };
@@ -244,49 +378,72 @@ export async function submitApplication(
 export async function withdrawApplication(
   applicationId: string,
 ): Promise<ActionResult<{ withdrawn: boolean }>> {
-  const supabase = await createServerSupabaseClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const { supabase, user } = await createAuthenticatedSupabaseClient();
 
   if (!user) {
     return { success: false, error: "Unauthorized" };
   }
 
-  // Fetch application ensuring user owns it
-  const { data: app } = await supabase
+  if (typeof applicationId !== "string" || !applicationId.trim()) {
+    return { success: false, error: "Application ID is invalid." };
+  }
+
+  const { data: app, error: appError } = await supabase
+    .from("applications")
+    .select("id, applicant_id, status")
+    .eq("id", applicationId)
+    .maybeSingle();
+
+  if (appError) {
+    return { success: false, error: "Could not verify the application status." };
+  }
+  if (!app || app.applicant_id !== user.id) {
+    return { success: false, error: "Application not found or unauthorized." };
+  }
+  if (app.status === "accepted") {
+    return { success: false, error: "Accepted members must leave the project room; they can delete their files separately." };
+  }
+
+  const cleanup = await permanentlyDeleteApplicationFiles(supabase, applicationId);
+  if (!cleanup.success) return { success: false, error: cleanup.error };
+
+  const { data, error } = await supabase.rpc("withdraw_application", {
+    p_application_id: applicationId,
+  });
+  if (error) return { success: false, error: error.message };
+  const result = data as { success?: boolean; error?: string } | null;
+  if (!result?.success) {
+    return {
+      success: false,
+      error: result?.error || "The application changed before it could be withdrawn.",
+    };
+  }
+
+  return { success: true, data: { withdrawn: true } };
+}
+
+export async function deleteOwnApplicationFilesAction(
+  applicationId: string,
+): Promise<ActionResult<{ deleted: boolean }>> {
+  const { supabase, user } = await createAuthenticatedSupabaseClient();
+  if (!user) return { success: false, error: "Unauthorized" };
+  if (typeof applicationId !== "string" || !applicationId.trim()) {
+    return { success: false, error: "Application ID is invalid." };
+  }
+
+  const { data: app, error: appError } = await supabase
     .from("applications")
     .select("id, applicant_id")
     .eq("id", applicationId)
-    .single();
-
+    .maybeSingle();
+  if (appError) return { success: false, error: "Could not verify the application owner." };
   if (!app || app.applicant_id !== user.id) {
     return { success: false, error: "Application not found or unauthorized." };
   }
 
-  // Hard delete associated files from storage
-  const { data: files } = await supabase
-    .from("application_files")
-    .select("id, storage_path")
-    .eq("application_id", applicationId);
-
-  if (files && files.length > 0) {
-    const paths = files.map((f) => f.storage_path);
-    await supabase.storage.from("application-files").remove(paths);
-    await supabase.from("application_files").delete().eq("application_id", applicationId);
-  }
-
-  // Delete the application row
-  const { error: deleteError } = await supabase
-    .from("applications")
-    .delete()
-    .eq("id", applicationId);
-
-  if (deleteError) {
-    return { success: false, error: deleteError.message };
-  }
-
-  return { success: true, data: { withdrawn: true } };
+  const cleanup = await permanentlyDeleteApplicationFiles(supabase, applicationId);
+  if (!cleanup.success) return { success: false, error: cleanup.error };
+  return { success: true, data: { deleted: true } };
 }
 
 export interface ApplicantProfileDetails {
@@ -307,10 +464,7 @@ export interface ApplicationWithDetails extends Application {
 export async function getApplicationsForRequest(
   requestId: string,
 ): Promise<ActionResult<ApplicationWithDetails[]>> {
-  const supabase = await createServerSupabaseClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const { supabase, user } = await createAuthenticatedSupabaseClient();
 
   if (!user) {
     return { success: false, error: "Unauthorized" };
@@ -347,10 +501,7 @@ export async function getSecureFileDownloadUrl(
   fileId: string,
   download: boolean = false,
 ): Promise<ActionResult<{ downloadUrl: string; fileName?: string; mimeType?: string }>> {
-  const supabase = await createServerSupabaseClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const { supabase, user } = await createAuthenticatedSupabaseClient();
 
   if (!user) {
     return { success: false, error: "Unauthorized: Please sign in." };
@@ -372,15 +523,15 @@ export async function getSecureFileDownloadUrl(
   // 1. Try application-files bucket
   let { data: signData, error: signError } = await supabase.storage
     .from("application-files")
-    .createSignedUrl(fileRecord.storage_path, 3600, {
+    .createSignedUrl(fileRecord.storage_path, 60, {
       download: downloadParam,
     });
 
-  // 2. Fallback to resumes bucket if missing
-  if (signError || !signData?.signedUrl) {
+  // Retry the legacy bucket only when the object is actually absent from the primary bucket.
+  if (signError?.statusCode === "404" || signError?.message === "Object not found") {
     const retry = await supabase.storage
       .from("resumes")
-      .createSignedUrl(fileRecord.storage_path, 3600, {
+      .createSignedUrl(fileRecord.storage_path, 60, {
         download: downloadParam,
       });
     signData = retry.data;
@@ -425,10 +576,7 @@ export interface MyApplicationItem extends Application {
  * Fetch all applications submitted by the current authenticated user
  */
 export async function getMyApplicationsAction(): Promise<ActionResult<MyApplicationItem[]>> {
-  const supabase = await createServerSupabaseClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const { supabase, user } = await createAuthenticatedSupabaseClient();
 
   if (!user) {
     return { success: false, error: "Unauthorized: Please sign in." };

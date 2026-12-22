@@ -1,7 +1,7 @@
 import React from "react";
 import Link from "next/link";
 import { redirect } from "next/navigation";
-import { createServerSupabaseClient } from "@/lib/supabase/server";
+import { createAuthenticatedSupabaseClient } from "@/lib/supabase/authenticated-client";
 import { AppShell } from "@/components/layout/AppShell";
 import { Button } from "@/components/ui/Button";
 import { getRoomDetailsAction } from "@/server/actions/rooms";
@@ -21,27 +21,13 @@ export default async function RoomPage({ params, searchParams }: RoomPageProps) 
   const { id } = await params;
   const { tab } = await searchParams;
 
-  const supabase = await createServerSupabaseClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const { user, profile } = await createAuthenticatedSupabaseClient();
 
   if (!user) {
     redirect(`/login?redirectTo=/rooms/${id}`);
   }
 
-  const [profileRes, roomRes, eventsRes, transferRes] = await Promise.all([
-    supabase
-      .from("profiles")
-      .select("display_name, department, kind")
-      .eq("id", user.id)
-      .maybeSingle(),
-    getRoomDetailsAction(id),
-    getRoomEventsAction(id),
-    getPendingLeadSwapAction(id),
-  ]);
-
-  const profile = profileRes.data;
+  const roomRes = await getRoomDetailsAction(id);
 
   // Check if room was fetched and user is an active member or mentor
   if (!roomRes.success || !roomRes.data) {
@@ -102,6 +88,11 @@ export default async function RoomPage({ params, searchParams }: RoomPageProps) 
       </AppShell>
     );
   }
+
+  const [eventsRes, transferRes] = await Promise.all([
+    getRoomEventsAction(id),
+    getPendingLeadSwapAction(id),
+  ]);
 
   const validTabs: RoomTab[] = ["members", "chat", "tasks", "files", "deadlines", "meetings", "dashboard"];
   const initialTab: RoomTab = tab && validTabs.includes(tab as RoomTab) ? (tab as RoomTab) : "members";

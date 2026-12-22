@@ -1,8 +1,18 @@
-import { describe, it, expect } from "vitest";
+import { beforeEach, describe, it, expect, vi } from "vitest";
 import { validateRequestData } from "@/lib/requests-validation";
 import { sanitizeText } from "@/lib/sanitize";
+import { studyLevelToAdmissionYear } from "@/lib/academic-year";
+
+const mocks = vi.hoisted(() => ({ createAuthenticatedSupabaseClient: vi.fn() }));
+vi.mock("@/lib/supabase/authenticated-client", () => ({
+  createAuthenticatedSupabaseClient: mocks.createAuthenticatedSupabaseClient,
+}));
+
+import { getTeamRequestsFeed } from "./requests";
 
 describe("Prompt 7: Team Requests & Filtered Feed Logic", () => {
+  beforeEach(() => vi.clearAllMocks());
+
   describe("1. XSS Sanitization & Length Limits", () => {
     it("sanitizes script tags from request title and description", () => {
       const maliciousTitle = "AI Project <script>alert('pwned')</script>";
@@ -118,6 +128,70 @@ describe("Prompt 7: Team Requests & Filtered Feed Logic", () => {
       const MAX_OPEN = 3;
       const canCreate = currentOpenCount < MAX_OPEN;
       expect(canCreate).toBe(false);
+    });
+
+    describe("Search", () => {
+      it("searches the generated title, role, and skill-tag text without treating wildcards as patterns", async () => {
+        const query = {
+          select: vi.fn().mockReturnThis(),
+          eq: vi.fn().mockReturnThis(),
+          neq: vi.fn().mockReturnThis(),
+          order: vi.fn().mockReturnThis(),
+          range: vi.fn().mockReturnThis(),
+          or: vi.fn().mockReturnThis(),
+          ilike: vi.fn().mockReturnThis(),
+          then: (resolve: (value: { data: unknown[]; error: null; count: number }) => unknown) =>
+            Promise.resolve({ data: [], error: null, count: 27 }).then(resolve),
+        };
+        const supabase = { from: vi.fn().mockReturnValue(query) };
+        mocks.createAuthenticatedSupabaseClient.mockResolvedValue({
+          supabase,
+          user: { id: "student-1" },
+        });
+
+        const result = await getTeamRequestsFeed({ search: "React_Node%" });
+
+        expect(result.success).toBe(true);
+        expect(query.ilike).toHaveBeenCalledWith("search_text", "%React\\_Node\\%%");
+        expect(result.data?.total).toBe(27);
+      });
+
+      it("applies eligibility, resume, and department filters before pagination", async () => {
+        const query = {
+          select: vi.fn().mockReturnThis(),
+          eq: vi.fn().mockReturnThis(),
+          neq: vi.fn().mockReturnThis(),
+          order: vi.fn().mockReturnThis(),
+          range: vi.fn().mockReturnThis(),
+          or: vi.fn().mockReturnThis(),
+          ilike: vi.fn().mockReturnThis(),
+          then: (resolve: (value: { data: unknown[]; error: null; count: number }) => unknown) =>
+            Promise.resolve({ data: [], error: null, count: 16 }).then(resolve),
+        };
+        const supabase = { from: vi.fn().mockReturnValue(query) };
+        mocks.createAuthenticatedSupabaseClient.mockResolvedValue({
+          supabase,
+          user: { id: "student-1" },
+        });
+
+        const year = studyLevelToAdmissionYear(2);
+        const result = await getTeamRequestsFeed({
+          department: "cse",
+          year,
+          gender: "female",
+          resumeRequired: true,
+          page: 2,
+          limit: 5,
+        });
+
+        expect(result.success).toBe(true);
+        expect(result.data?.total).toBe(16);
+        expect(query.range).toHaveBeenCalledWith(5, 9);
+        expect(query.or).toHaveBeenCalledWith(
+          `and(or(department.ilike.CSE,filter_departments.cs.{cse}),or(filter_years.eq.{},filter_years.cs.{${year}}),or(filter_genders.eq.{},filter_genders.cs.{female}))`,
+        );
+        expect(query.eq).toHaveBeenCalledWith("resume_required", true);
+      });
     });
   });
 

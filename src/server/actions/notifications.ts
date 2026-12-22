@@ -1,11 +1,6 @@
 "use server";
 
-import { createServerSupabaseClient } from "@/lib/supabase/server";
-import { dispatchNotificationEmail } from "@/lib/notifications/email-service";
-import {
-  createSafePushPayload,
-  sendWebPushNotification,
-} from "@/lib/notifications/push-service";
+import { createAuthenticatedSupabaseClient } from "@/lib/supabase/authenticated-client";
 import type { Notification, Application, TeamRequest } from "@/types/database.types";
 
 export interface ActionResult<T> {
@@ -43,10 +38,7 @@ export async function savePushSubscriptionAction(subscription: {
   p256dh: string;
   authKey: string;
 }): Promise<ActionResult<{ saved: boolean }>> {
-  const supabase = await createServerSupabaseClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const { supabase, user } = await createAuthenticatedSupabaseClient();
 
   if (!user) {
     return { success: false, error: "Unauthorized" };
@@ -77,10 +69,7 @@ export async function savePushSubscriptionAction(subscription: {
 export async function deletePushSubscriptionAction(
   endpoint: string,
 ): Promise<ActionResult<{ deleted: boolean }>> {
-  const supabase = await createServerSupabaseClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const { supabase, user } = await createAuthenticatedSupabaseClient();
 
   if (!user) {
     return { success: false, error: "Unauthorized" };
@@ -103,10 +92,7 @@ export async function deletePushSubscriptionAction(
  * 3. Mark all notifications as read
  */
 export async function markAllNotificationsReadAction(): Promise<ActionResult<{ count: number }>> {
-  const supabase = await createServerSupabaseClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const { supabase, user } = await createAuthenticatedSupabaseClient();
 
   if (!user) {
     return { success: false, error: "Unauthorized" };
@@ -130,10 +116,7 @@ export async function markAllNotificationsReadAction(): Promise<ActionResult<{ c
  * 4. Fetch typed inbox items (invites, application outcomes, and activity notifications)
  */
 export async function getTypedInboxItemsAction(): Promise<ActionResult<TypedInboxData>> {
-  const supabase = await createServerSupabaseClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const { supabase, user } = await createAuthenticatedSupabaseClient();
 
   if (!user) {
     return { success: false, error: "Unauthorized" };
@@ -181,71 +164,3 @@ export async function getTypedInboxItemsAction(): Promise<ActionResult<TypedInbo
   };
 }
 
-/**
- * 5. Complete Selection Notification Dispatch
- * Creates inbox record + sends Email (Resend) + sends Web Push (VAPID generic title only)
- */
-export async function sendSelectionNotificationPipeline(params: {
-  applicationId: string;
-  applicantId: string;
-  applicantEmail: string;
-  applicantName: string;
-  projectTitle: string;
-  roleNeeded: string;
-  expiryHours: number;
-}): Promise<ActionResult<{ emailSent: boolean; pushSent: boolean }>> {
-  const supabase = await createServerSupabaseClient();
-
-  const eventId = `selection-${params.applicationId}-${Date.now()}`;
-  const actionUrl = `${process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000"}/inbox`;
-
-  // 1. Create Inbox notification record
-  await supabase.from("notifications").insert({
-    user_id: params.applicantId,
-    type: "selection_invite",
-    title: "Team Invite Received!",
-    body: `You have been selected to join "${params.projectTitle}" as ${params.roleNeeded}. Please respond within ${params.expiryHours} hours.`,
-    link: "/inbox",
-  });
-
-  // 2. Dispatch Email via Resend (Subject to non-prod safety and idempotency)
-  const emailResult = await dispatchNotificationEmail({
-    eventId,
-    eventType: "selection_invite",
-    recipientEmail: params.applicantEmail,
-    recipientName: params.applicantName,
-    projectTitle: params.projectTitle,
-    roleOrLead: params.roleNeeded,
-    expiryHours: params.expiryHours,
-    actionUrl,
-  });
-
-  // 3. Dispatch Web Push if user has active subscription
-  let pushSent = false;
-  const { data: sub } = await supabase
-    .from("push_subscriptions")
-    .select("endpoint, p256dh, auth_key")
-    .eq("user_id", params.applicantId)
-    .maybeSingle();
-
-  if (sub) {
-    // Privacy Invariant: Payload contains NO message text
-    const safePayload = createSafePushPayload("Team Invitation Received", "/inbox");
-    const pushResult = await sendWebPushNotification(
-      {
-        endpoint: sub.endpoint,
-        keys: { p256dh: sub.p256dh, auth: sub.auth_key },
-      },
-      safePayload,
-    );
-    pushSent = pushResult.success;
-  }
-
-  return {
-    success: true,
-    data: {
-      emailSent: emailResult.success && !emailResult.skipped,
-      pushSent,
-    },
-  };
-}

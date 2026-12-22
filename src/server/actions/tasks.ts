@@ -1,6 +1,7 @@
 "use server";
 
 import { createServerSupabaseClient, createAdminSupabaseClient } from "@/lib/supabase/server";
+import { CURRENT_CONSENT_VERSION } from "@/config/consent";
 import {
   validateTaskInput,
   validateSubtaskHierarchy,
@@ -78,6 +79,15 @@ async function getRoomMemberContext(
 
   if (!user) {
     return { error: "Authentication required." };
+  }
+
+  const { data: profile } = await supabase
+    .from("profiles")
+    .select("is_blocked, is_deactivated, consent_version")
+    .eq("id", user.id)
+    .maybeSingle();
+  if (!profile || profile.is_blocked || profile.is_deactivated || profile.consent_version !== CURRENT_CONSENT_VERSION) {
+    return { error: "Access denied." };
   }
 
   const { data: member, error: memberErr } = await supabase
@@ -237,6 +247,10 @@ export async function createTaskAction(
     }
   }
 
+  if (input.due_date && !context.permissions.can_set_deadlines) {
+    return { success: false, error: "You do not have permission to set task deadlines." };
+  }
+
   // Insert the task
   const { data: newTask, error: insertErr } = await supabase
     .from("tasks")
@@ -343,6 +357,9 @@ export async function updateTaskAction(
   }
 
   if (input.due_date !== undefined) {
+    if (!context.permissions.can_set_deadlines) {
+      return { success: false, error: "You do not have permission to set task deadlines." };
+    }
     updateData.due_date = input.due_date;
   }
 
@@ -898,11 +915,15 @@ export async function getRoomProgressAction(
     }
   }
 
-  // Also query task_assignees directly if joined assignees are empty to ensure no missed relations
+  // Limit the fallback query to this room instead of scanning all task assignments.
+  const taskIds = rawTasks.map((task) => task.id);
   const adminClient = createAdminSupabaseClient() || supabase;
-  const { data: allAssigneeRows } = await adminClient
-    .from("task_assignees")
-    .select("task_id, user_id");
+  const { data: allAssigneeRows } = taskIds.length
+    ? await adminClient
+        .from("task_assignees")
+        .select("task_id, user_id")
+        .in("task_id", taskIds)
+    : { data: [] };
 
   if (allAssigneeRows && allAssigneeRows.length > 0) {
     const assigneesByTask = new Map<string, { user_id: string }[]>();

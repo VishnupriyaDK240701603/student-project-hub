@@ -16,7 +16,7 @@ interface Candidate {
   display_name: string;
   department: string;
   status: string;
-  removed_reason: string | null;
+  removed_reason?: string | null;
 }
 
 export const ReAddMemberModal: React.FC<ReAddMemberModalProps> = ({

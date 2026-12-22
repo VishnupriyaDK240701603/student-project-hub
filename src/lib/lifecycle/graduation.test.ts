@@ -1,5 +1,43 @@
-import { describe, it, expect } from "vitest";
+import { beforeEach, describe, it, expect, vi } from "vitest";
 import { calculateGraduationDate, isStudentGraduated } from "./graduation";
+
+const mocks = vi.hoisted(() => ({ createAdminSupabaseClient: vi.fn() }));
+vi.mock("@/lib/supabase/server", () => ({ createAdminSupabaseClient: mocks.createAdminSupabaseClient }));
+
+function makeAdminClient(rows: Array<{ id: string; admission_year: number; is_deactivated: boolean }> = []) {
+  const profileQueries: Array<{ table: string; operation: string; args: unknown[] }> = [];
+  const auditRows: unknown[] = [];
+  const updatedIds: string[][] = [];
+  let fetchError: { message: string } | null = null;
+  let updateError: { message: string } | null = null;
+  let auditError: { message: string } | null = null;
+  const client = {
+    from: vi.fn((table: string) => ({
+      select: vi.fn((...args: unknown[]) => { profileQueries.push({ table, operation: "select", args }); return client.from(table); }),
+      eq: vi.fn((...args: unknown[]) => { profileQueries.push({ table, operation: "eq", args }); return client.from(table); }),
+      not: vi.fn((...args: unknown[]) => {
+        profileQueries.push({ table, operation: "not", args });
+        return Promise.resolve({ data: rows, error: fetchError });
+      }),
+      update: vi.fn((...args: unknown[]) => { profileQueries.push({ table, operation: "update", args }); return client.from(table); }),
+      in: vi.fn(async (column: string, ids: string[]) => {
+        profileQueries.push({ table, operation: "in", args: [column, ids] });
+        updatedIds.push(ids);
+        return { error: updateError };
+      }),
+      insert: vi.fn(async (row: unknown) => { auditRows.push(row); return { error: auditError }; }),
+    })),
+  };
+  return {
+    client,
+    profileQueries,
+    auditRows,
+    updatedIds,
+    setFetchError: (error: { message: string } | null) => { fetchError = error; },
+    setUpdateError: (error: { message: string } | null) => { updateError = error; },
+    setAuditError: (error: { message: string } | null) => { auditError = error; },
+  };
+}
 
 describe("Prompt 18: Student Account Lifecycle & Graduation Deactivation", () => {
   describe("Graduation Date Calculation", () => {
@@ -52,6 +90,56 @@ describe("Prompt 18: Student Account Lifecycle & Graduation Deactivation", () =>
     it("handles null or undefined admission year gracefully", () => {
       expect(isStudentGraduated(null, new Date())).toBe(false);
       expect(isStudentGraduated(undefined, new Date())).toBe(false);
+    });
+  });
+
+  describe("Graduation deactivation job database behavior", () => {
+    beforeEach(() => vi.clearAllMocks());
+
+    it("filters eligible active, unblocked students, deactivates only graduated rows, and audits the run", async () => {
+      const db = makeAdminClient([
+        { id: "graduated", admission_year: 2022, is_deactivated: false },
+        { id: "not-yet", admission_year: 2023, is_deactivated: false },
+      ]);
+      mocks.createAdminSupabaseClient.mockReturnValue(db.client);
+      const { runGraduationDeactivationJob } = await import("./graduation");
+
+      const result = await runGraduationDeactivationJob(new Date("2026-07-01T00:00:00.000Z"));
+
+      expect(result.studentIds).toEqual(["graduated"]);
+      expect(db.profileQueries).toContainEqual({ table: "profiles", operation: "eq", args: ["kind", "student"] });
+      expect(db.profileQueries).toContainEqual({ table: "profiles", operation: "eq", args: ["is_deactivated", false] });
+      expect(db.profileQueries).toContainEqual({ table: "profiles", operation: "eq", args: ["is_blocked", false] });
+      expect(db.profileQueries).toContainEqual({ table: "profiles", operation: "not", args: ["admission_year", "is", null] });
+      expect(db.profileQueries).toContainEqual({ table: "profiles", operation: "in", args: ["id", ["graduated"]] });
+      expect(db.updatedIds).toEqual([["graduated"]]);
+      expect(db.auditRows).toHaveLength(1);
+      expect(db.auditRows[0]).toMatchObject({
+        action: "graduation_lifecycle_run",
+        metadata: { deactivated_count: 1, student_ids: ["graduated"] },
+      });
+    });
+
+    it("writes a zero-count audit record when no student needs deactivation", async () => {
+      const db = makeAdminClient([{ id: "current", admission_year: 2023, is_deactivated: false }]);
+      mocks.createAdminSupabaseClient.mockReturnValue(db.client);
+      const { runGraduationDeactivationJob } = await import("./graduation");
+
+      const result = await runGraduationDeactivationJob(new Date("2026-07-01T00:00:00.000Z"));
+
+      expect(result.deactivatedCount).toBe(0);
+      expect(db.updatedIds).toEqual([]);
+      expect(db.auditRows).toHaveLength(1);
+      expect(db.auditRows[0]).toMatchObject({ metadata: { deactivated_count: 0, student_ids: [] } });
+    });
+
+    it("fails the run when the graduation audit write fails", async () => {
+      const db = makeAdminClient([]);
+      db.setAuditError({ message: "audit unavailable" });
+      mocks.createAdminSupabaseClient.mockReturnValue(db.client);
+      const { runGraduationDeactivationJob } = await import("./graduation");
+
+      await expect(runGraduationDeactivationJob()).rejects.toThrow("failed to write audit log");
     });
   });
 });

@@ -8,7 +8,7 @@
 
 | Feature ID | Feature Name | Status | Evidence & Test Suite |
 | :--- | :--- | :--- | :--- |
-| **F1** | Institutional Domain Auth | **Verified** | `src/lib/auth/parse-email.test.ts` (25 tests passing), OAuth callback role detection. |
+| **F1** | Institutional Domain Auth | **Verified** | Focused parser, signed auth-hook, OAuth callback, and middleware checks cover exact domain restrictions, demo allowlisting, verification state, and redirect safety. |
 | **F2** | User Profiles & Limits | **Verified** | `src/config/limits.test.ts`, `src/db/schema.test.ts`, single-room/max 3 requests server rules. |
 | **F3** | Team Requests Feed | **Verified** | `src/server/actions/requests.test.ts` (12 tests), eligibility filters, search by skill/dept. |
 | **F4** | Application Workflow | **Verified** | `src/server/actions/invites.test.ts`, direct application, selection, acceptance. |
@@ -22,7 +22,7 @@
 | **F12** | Moderation & 2-Mod Appeals | **Verified** | `src/server/actions/moderation.test.ts` (5 tests), immutable snapshots, two-moderator consensus. |
 | **F13** | Super Admin / Owner Console | **Verified** | `src/server/actions/owner.test.ts` (5 tests), role assignments, platform audit logs. |
 | **F14** | Graduation Account Lifecycle | **Verified** | `src/lib/lifecycle/graduation.test.ts` (5 tests), 30-June 4-year deactivation rule. |
-| **F15** | Negative Security Permissions | **Verified** | `src/server/actions/permissions-negative.test.ts` (9 tests), RLS policies on all 27 tables. |
+| **F15** | Negative Security Permissions | **Verified** | `src/server/actions/permissions-negative.test.ts` (9 tests), RLS policies on all 28 tables. |
 | **F16** | Offline Resilience & PWA | **Verified** | `src/lib/sw-cache.test.ts`, Service Worker caching, `/offline` fallback route. |
 
 ---

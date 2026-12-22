@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { APP_LIMITS } from "./limits";
 import { collegeConfig } from "../../college.config";
+import { parseCollegeEmail } from "@/lib/auth/parse-email";
 
 describe("College Config & Limits", () => {
   it("has valid college configuration defaults", () => {
@@ -9,13 +10,13 @@ describe("College Config & Limits", () => {
     expect(collegeConfig.graduationMonthDay).toBe("06-30");
   });
 
-  it("validates student email pattern", () => {
+  it("accepts only the canonical student email domain", () => {
     const validStudent = "john.d.22.cse@rajalakshmi.edu.in";
-    const validStudentAlias = "john.d.22.cse@rajlakshmi.edu.in";
+    const typoDomain = "john.d.22.cse@rajlakshmi.edu.in";
     const invalidStudent = "john.d@gmail.com";
-    expect(collegeConfig.patterns.student.test(validStudent)).toBe(true);
-    expect(collegeConfig.patterns.student.test(validStudentAlias)).toBe(true);
-    expect(collegeConfig.patterns.student.test(invalidStudent)).toBe(false);
+    expect(parseCollegeEmail(validStudent)).not.toBeNull();
+    expect(parseCollegeEmail(typoDomain)).toBeNull();
+    expect(parseCollegeEmail(invalidStudent)).toBeNull();
   });
 
   it("enforces core system limits", () => {

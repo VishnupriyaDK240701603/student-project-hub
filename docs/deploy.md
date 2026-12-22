@@ -39,7 +39,9 @@ SUPABASE_SERVICE_ROLE_KEY=<your-service-role-private-key>
 
 # Institutional Domain & Auth
 NEXT_PUBLIC_SITE_URL=https://<your-staging-or-production-domain>
-DEMO_ALLOWED_EMAILS=student.a.22.cse@rajlakshmi.edu.in,faculty.b.cse@rajlakshmi.edu.in
+DEMO_ALLOWED_EMAILS=demo.student@gmail.com,demo.faculty@gmail.com
+BEFORE_USER_CREATED_HOOK_SECRET=v1,whsec_<generated-secret>
+CRON_SECRET=<long-random-server-only-secret>
 
 # AI Model Configuration (Prompt 16)
 AI_ENABLED=false
@@ -48,13 +50,30 @@ HF_MODEL_ID=meta-llama/Llama-3.2-3B-Instruct
 
 # Email Service (Resend)
 RESEND_API_KEY=<your-resend-api-key>
-EMAIL_FROM="Student Project Hub <noreply@rajlakshmi.edu.in>"
+EMAIL_FROM="Student Project Hub <noreply@rajalakshmi.edu.in>"
 
 # Push Notifications (VAPID)
 NEXT_PUBLIC_VAPID_PUBLIC_KEY=<your-vapid-public-key>
 VAPID_PRIVATE_KEY=<your-vapid-private-key>
-VAPID_SUBJECT="mailto:admin@rajlakshmi.edu.in"
+VAPID_SUBJECT="mailto:admin@rajalakshmi.edu.in"
 ```
+
+Configure Supabase Authentication → Hooks → Before User Created to call
+`https://<your-staging-or-production-domain>/api/auth/hook`. Put the generated
+`v1,whsec_...` secret in both Supabase and the server-only
+`BEFORE_USER_CREATED_HOOK_SECRET` variable. The app verifies the signed hook
+payload. Add the app's exact `/auth/callback` URL to Supabase's redirect allowlist
+and use the Supabase callback URI in the Google OAuth client's authorized
+redirect URIs. Demo addresses are accepted only when exactly listed and the
+runtime is not production.
+
+The Vercel schedules in `vercel.json` call
+`/api/cron/graduation-deactivation` at 00:00 UTC on July 1 each year and
+`/api/cron/application-file-retention` daily at 02:00 UTC and
+`/api/cron/invite-expiration` hourly at minute 0. All endpoints
+require a unique `CRON_SECRET` in the hosting environment and accept only
+`Authorization: Bearer <CRON_SECRET>`. For non-Vercel hosting, configure
+equivalent HTTP GET requests with that header.
 
 ---
 

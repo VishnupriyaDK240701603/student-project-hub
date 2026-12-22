@@ -6,6 +6,16 @@ import { submitApplication } from "@/server/actions/applications";
 import { validateUploadFile } from "@/lib/storage/upload-validation";
 import type { TeamRequest } from "@/types/database.types";
 
+function arrayBufferToBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  const chunkSize = 0x8000;
+  let binary = "";
+  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + chunkSize));
+  }
+  return window.btoa(binary);
+}
+
 export interface ApplyModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -36,20 +46,29 @@ export const ApplyModal: React.FC<ApplyModalProps> = ({
       return;
     }
 
-    // Inspect first 32 bytes for signature validation
-    const slice = file.slice(0, 32);
-    const arrayBuffer = await slice.arrayBuffer();
-    const headerBytes = new Uint8Array(arrayBuffer);
-
-    const validation = validateUploadFile(file.name, file.type, file.size, headerBytes);
-    if (!validation.valid) {
-      setFileError(validation.error || "Invalid file format or size.");
+    const metadataValidation = validateUploadFile(file.name, file.type, file.size);
+    if (!metadataValidation.valid) {
+      setFileError(metadataValidation.error || "Invalid file format or size.");
       e.target.value = "";
       setSelectedFile(null);
       return;
     }
 
-    setSelectedFile(file);
+    try {
+      const fileBytes = new Uint8Array(await file.arrayBuffer());
+      const contentValidation = validateUploadFile(file.name, file.type, file.size, fileBytes);
+      if (!contentValidation.valid) {
+        setFileError(contentValidation.error || "Invalid file format or size.");
+        e.target.value = "";
+        setSelectedFile(null);
+        return;
+      }
+      setSelectedFile(file);
+    } catch {
+      setFileError("Could not read the selected file.");
+      e.target.value = "";
+      setSelectedFile(null);
+    }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -57,45 +76,47 @@ export const ApplyModal: React.FC<ApplyModalProps> = ({
     setLoading(true);
     setServerError(null);
 
-    if (request.resume_required && !selectedFile) {
-      setServerError("A resume or document attachment is required for this request.");
+    try {
+      if (request.resume_required && !selectedFile) {
+        setServerError("A resume or document attachment is required for this request.");
+        return;
+      }
+
+      let fileData: { name: string; type: string; size: number; base64Data: string } | undefined;
+      if (selectedFile) {
+        const buffer = await selectedFile.arrayBuffer();
+        fileData = {
+          name: selectedFile.name,
+          type: selectedFile.type || "application/octet-stream",
+          size: selectedFile.size,
+          base64Data: arrayBufferToBase64(buffer),
+        };
+      }
+
+      const res = await submitApplication({
+        requestId: request.id,
+        note,
+        file: fileData,
+      });
+
+      if (!res.success) {
+        setServerError(res.error || "Failed to submit application.");
+        return;
+      }
+
+      showToast({
+        type: "success",
+        title: "Application Submitted!",
+        description: "The team lead has received your note and application.",
+      });
+
+      onSuccess();
+      onClose();
+    } catch (error) {
+      setServerError(error instanceof Error ? error.message : "Could not submit your application.");
+    } finally {
       setLoading(false);
-      return;
     }
-
-    let fileData: { name: string; type: string; size: number; base64Data: string } | undefined;
-    if (selectedFile) {
-      const buffer = await selectedFile.arrayBuffer();
-      const base64 = Buffer.from(buffer).toString("base64");
-      fileData = {
-        name: selectedFile.name,
-        type: selectedFile.type || "application/octet-stream",
-        size: selectedFile.size,
-        base64Data: base64,
-      };
-    }
-
-    const res = await submitApplication({
-      requestId: request.id,
-      note,
-      file: fileData,
-    });
-
-    setLoading(false);
-
-    if (!res.success) {
-      setServerError(res.error || "Failed to submit application.");
-      return;
-    }
-
-    showToast({
-      type: "success",
-      title: "Application Submitted!",
-      description: "The team lead has received your note and application.",
-    });
-
-    onSuccess();
-    onClose();
   };
 
   return (
@@ -159,7 +180,7 @@ export const ApplyModal: React.FC<ApplyModalProps> = ({
               <span className="text-[11px] text-slate-400">
                 {selectedFile
                   ? `${(selectedFile.size / (1024 * 1024)).toFixed(2)} MB`
-                  : "PDF, Word, PPT, Excel, Images, or TXT (Max 10 MB). Zip and executables blocked."}
+                  : "PDF, Word, PPT, Excel, Images, or TXT (Max 10 MB). Type checked; not virus-scanned."}
               </span>
             </label>
           </div>

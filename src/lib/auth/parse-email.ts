@@ -8,7 +8,6 @@ export interface ParsedCollegeEmail {
   department: string;
   email: string;
 }
-
 /**
  * Parses a college email address and extracts structured profile data.
  * 
@@ -45,67 +44,57 @@ export function parseCollegeEmail(email: string): ParsedCollegeEmail | null {
   // Validate each segment contains only alphanumeric characters
   const alphanumericPattern = /^[a-z0-9]+$/;
   if (!segments.every((s) => alphanumericPattern.test(s))) return null;
+  const department = (value: string) => {
+    const code = value.toLowerCase();
+    return Object.prototype.hasOwnProperty.call(collegeConfig.departments, code)
+      ? code.toUpperCase()
+      : null;
+  };
+  const validAdmissionYear = (value: string) => {
+    if (!/^(?:\d{2}|\d{4})$/.test(value)) return null;
+    const year = value.length === 2 ? 2000 + Number(value) : Number(value);
+    const currentYear = new Date().getUTCFullYear();
+    return year >= 2000 && year <= currentYear + collegeConfig.courseYears ? year : null;
+  };
 
   if (segments.length === 4) {
     // Student: name.initial.YY.dept or name.initial.YYYY.dept
-    const [name, initial, yearStr, department] = segments;
-
-    if (/^\d{2}$/.test(yearStr)) {
+    const [name, initial, yearStr, departmentCode] = segments;
+    const year = validAdmissionYear(yearStr);
+    const dept = department(departmentCode);
+    if (year && dept) {
       return {
         kind: "student",
         name,
         initial,
-        year: 2000 + parseInt(yearStr, 10),
-        department: department.toUpperCase(),
-        email: trimmed,
-      };
-    } else if (/^\d{4}$/.test(yearStr)) {
-      return {
-        kind: "student",
-        name,
-        initial,
-        year: parseInt(yearStr, 10),
-        department: department.toUpperCase(),
+        year,
+        department: dept,
         email: trimmed,
       };
     }
   } else if (segments.length === 3) {
     const [part1, part2, part3] = segments;
+    const dept = department(part3);
 
-    // Student: name.YY.dept or name.YYYY.dept
-    if (/^\d{2}$/.test(part2)) {
-      return {
-        kind: "student",
-        name: part1,
-        initial: "",
-        year: 2000 + parseInt(part2, 10),
-        department: part3.toUpperCase(),
-        email: trimmed,
-      };
-    } else if (/^\d{4}$/.test(part2)) {
-      return {
-        kind: "student",
-        name: part1,
-        initial: "",
-        year: parseInt(part2, 10),
-        department: part3.toUpperCase(),
-        email: trimmed,
-      };
-    }
+    // A numeric middle segment is ambiguous between a student admission year
+    // and a staff identifier. Reject it instead of silently granting student
+    // classification; student addresses must include the initial segment.
+    if (/^\d{2,4}$/.test(part2)) return null;
 
-    // Staff: name.initial.dept (part3 must not be numeric)
-    if (!/^\d+$/.test(part3)) {
+    // Staff: name.initial.dept; the final segment must be a known department.
+    if (dept && !/^\d+$/.test(part2)) {
       return {
         kind: "staff",
         name: part1,
         initial: part2,
         year: null,
-        department: part3.toUpperCase(),
+        department: dept,
         email: trimmed,
       };
     }
   } else if (segments.length === 1) {
-    // Staff: staffname@domain
+    // Explicit staff policy: a single alphanumeric local part is a staff
+    // address with no department encoded in the email.
     const [name] = segments;
     return {
       kind: "staff",
@@ -120,35 +109,31 @@ export function parseCollegeEmail(email: string): ParsedCollegeEmail | null {
   return null;
 }
 
-/**
- * Validates whether an email is allowed to sign in.
- * Returns { allowed: true } or { allowed: false, reason: string }.
- */
-export function validateSignIn(
+/** Parse an institutional address or an exact allowlisted non-production demo address. */
+export function parseSignInEmail(
   email: string,
   appEnv: string = "local",
   demoAllowedEmails: string[] = [],
-): { allowed: true; parsed: ParsedCollegeEmail } | { allowed: false; reason: string } {
+  demoStaffEmails: string[] = [],
+): ParsedCollegeEmail | null {
+  if (!email || typeof email !== "string") return null;
   const trimmed = email.trim().toLowerCase();
+  const collegeParsed = parseCollegeEmail(trimmed);
+  if (collegeParsed) return collegeParsed;
 
-  // In non-production environments, check demo allowed emails
-  if (appEnv !== "production" && demoAllowedEmails.length > 0) {
-    const demoMatch = demoAllowedEmails.some(
-      (demoEmail) => demoEmail.trim().toLowerCase() === trimmed,
-    );
-    if (demoMatch) {
-      const parsed = parseCollegeEmail(trimmed);
-      if (parsed) {
-        return { allowed: true, parsed };
-      }
-    }
-  }
+  if (!["local", "development", "dev", "staging", "test"].includes(appEnv.toLowerCase()) ||
+      !demoAllowedEmails.some((allowed) => allowed.trim().toLowerCase() === trimmed)) return null;
 
-  const parsed = parseCollegeEmail(trimmed);
+  const at = trimmed.lastIndexOf("@");
+  if (at <= 0 || at !== trimmed.indexOf("@") || at === trimmed.length - 1 ||
+      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) return null;
+  const localPart = trimmed.slice(0, at);
+  const isDemoStaff = demoStaffEmails.some((allowed) => allowed.trim().toLowerCase() === trimmed);
+  const parsedLocal = parseCollegeEmail(`${localPart}@${collegeConfig.domain}`);
+  if (parsedLocal) return { ...parsedLocal, kind: isDemoStaff ? "staff" : parsedLocal.kind, email: trimmed };
 
-  if (!parsed) {
-    return { allowed: false, reason: "Email does not match a valid college pattern." };
-  }
-
-  return { allowed: true, parsed };
+  const name = localPart.toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 40);
+  if (!name) return null;
+  return { kind: isDemoStaff ? "staff" : "student", name, initial: "", year: null, department: "DEMO", email: trimmed };
 }
+

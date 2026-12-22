@@ -1,8 +1,8 @@
 "use server";
 
-import { createServerSupabaseClient } from "@/lib/supabase/server";
+import { createAuthenticatedSupabaseClient } from "@/lib/supabase/authenticated-client";
+import { createAdminSupabaseClient } from "@/lib/supabase/server";
 import { sanitizeText } from "@/lib/sanitize";
-import { CURRENT_CONSENT_VERSION } from "@/config/consent";
 import type { ActionResult } from "./rooms";
 
 /**
@@ -13,23 +13,23 @@ export async function toggleStaffDeactivationAction(params: {
   deactivate: boolean;
   reason?: string;
 }): Promise<ActionResult<{ success: boolean }>> {
-  const supabase = await createServerSupabaseClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const { supabase, user } = await createAuthenticatedSupabaseClient();
 
   if (!user) {
     return { success: false, error: "Unauthorized: Please sign in." };
   }
 
   // Moderator check
-  const { data: modRole } = await supabase
+  const { data: modRole, error: modRoleError } = await supabase
     .from("app_roles")
     .select("role")
     .eq("user_id", user.id)
     .eq("role", "moderator")
-    .single();
+    .maybeSingle();
 
+  if (modRoleError) {
+    return { success: false, error: modRoleError.message };
+  }
   if (!modRole) {
     return { success: false, error: "Forbidden: Moderator role required." };
   }
@@ -39,9 +39,12 @@ export async function toggleStaffDeactivationAction(params: {
     .from("profiles")
     .select("id, kind, is_deactivated")
     .eq("id", params.staffId)
-    .single();
+    .maybeSingle();
 
-  if (profErr || !staffProfile) {
+  if (profErr) {
+    return { success: false, error: profErr.message };
+  }
+  if (!staffProfile) {
     return { success: false, error: "Staff member profile not found." };
   }
 
@@ -50,7 +53,9 @@ export async function toggleStaffDeactivationAction(params: {
   }
 
   // Update profile deactivation status
-  const { error: updateErr } = await supabase
+  const admin = createAdminSupabaseClient();
+  if (!admin) return { success: false, error: "Supabase service-role credentials are required for staff deactivation." };
+  const { error: updateErr } = await admin
     .from("profiles")
     .update({
       is_deactivated: params.deactivate,
@@ -76,43 +81,3 @@ export async function toggleStaffDeactivationAction(params: {
   return { success: true, data: { success: true } };
 }
 
-/**
- * 2. Record User Consent (Spec F15 Requirement 5: Consent is versioned)
- */
-export async function recordUserConsentAction(
-  consentVersion: string = CURRENT_CONSENT_VERSION,
-): Promise<ActionResult<{ success: boolean }>> {
-  const supabase = await createServerSupabaseClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
-  if (!user) {
-    return { success: false, error: "Unauthorized: Please sign in." };
-  }
-
-  const cleanVersion = sanitizeText(consentVersion.trim());
-
-  const { error: updateErr } = await supabase
-    .from("profiles")
-    .update({
-      consent_version: cleanVersion,
-      consent_given_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-    })
-    .eq("id", user.id);
-
-  if (updateErr) {
-    return { success: false, error: updateErr.message };
-  }
-
-  // Audit log
-  await supabase.from("audit_log").insert({
-    actor_id: user.id,
-    action: "consent_recorded",
-    target: `profile:${user.id}`,
-    metadata: { consent_version: cleanVersion },
-  });
-
-  return { success: true, data: { success: true } };
-}

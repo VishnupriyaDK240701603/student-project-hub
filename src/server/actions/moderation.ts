@@ -1,6 +1,6 @@
 "use server";
 
-import { createServerSupabaseClient } from "@/lib/supabase/server";
+import { createAuthenticatedSupabaseClient } from "@/lib/supabase/authenticated-client";
 import {
   validateReportInput,
   validateJustificationInput,
@@ -16,6 +16,23 @@ export interface ReportWithDetails extends Report {
   snapshot?: ReportSnapshot | null;
   justifications?: Justification[];
   appeals?: Appeal[];
+}
+
+export interface RestrictedAccountContext {
+  is_blocked: boolean;
+  is_deactivated: boolean;
+  justifications: Array<{ id: string; deadline: string }>;
+  appealable_reports: Array<{ id: string; created_at: string; reason: string }>;
+}
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+export async function getRestrictedAccountContextAction(): Promise<ActionResult<RestrictedAccountContext>> {
+  const { supabase, user } = await createAuthenticatedSupabaseClient({ allowRestrictedAccount: true });
+  if (!user) return { success: false, error: "Sign in to view account status." };
+  const { data, error } = await supabase.rpc("get_my_restricted_account_context");
+  if (error || !data) return { success: false, error: "Could not load your moderation status." };
+  return { success: true, data: data as RestrictedAccountContext };
 }
 
 /**
@@ -39,10 +56,7 @@ export async function createReportAction(params: {
     return { success: false, error: validation.error || "Invalid report input." };
   }
 
-  const supabase = await createServerSupabaseClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const { supabase, user } = await createAuthenticatedSupabaseClient();
 
   if (!user) {
     return { success: false, error: "Unauthorized: Please sign in." };
@@ -63,87 +77,20 @@ export async function createReportAction(params: {
     };
   }
 
-  // Capture Snapshot Data according to target type
-  const snapshotData: Record<string, unknown> = {
-    target_type: params.target_type,
-    target_id: params.target_id,
-    captured_at: new Date().toISOString(),
-  };
+  const selectedMessageIds = Array.isArray(params.selected_message_ids)
+    ? params.selected_message_ids.filter((id): id is string => typeof id === "string" && UUID_PATTERN.test(id)).slice(0, 20)
+    : [];
 
-  if (params.target_type === "user") {
-    const { data: targetProfile } = await supabase
-      .from("profiles")
-      .select("id, display_name, department, kind, bio")
-      .eq("id", params.target_id)
-      .single();
-
-    snapshotData.profile = targetProfile || null;
-
-    if (params.selected_message_ids && params.selected_message_ids.length > 0) {
-      const { data: capturedMsgs } = await supabase
-        .from("messages")
-        .select("id, sender_id, content, created_at")
-        .in("id", params.selected_message_ids.slice(0, 10));
-
-      snapshotData.messages = capturedMsgs || [];
-    }
-  } else if (params.target_type === "request") {
-    const { data: requestData } = await supabase
-      .from("team_requests")
-      .select("id, title, description, department, required_skills, min_capacity, max_capacity, created_at")
-      .eq("id", params.target_id)
-      .single();
-
-    snapshotData.request = requestData || null;
-  } else if (params.target_type === "message") {
-    const { data: messageData } = await supabase
-      .from("messages")
-      .select("id, sender_id, content, created_at")
-      .eq("id", params.target_id)
-      .single();
-
-    snapshotData.message = messageData || null;
-  }
-
-  // Insert report
-  const { data: report, error: reportErr } = await supabase
-    .from("reports")
-    .insert({
-      reporter_id: user.id,
-      target_type: params.target_type,
-      target_id: params.target_id,
-      reason: validation.sanitizedReason,
-      status: "pending",
-    })
-    .select("id")
-    .single();
-
-  if (reportErr || !report) {
+  const { data: reportId, error: reportErr } = await supabase.rpc("create_report_with_snapshot", {
+    p_target_type: params.target_type,
+    p_target_id: params.target_id,
+    p_reason: validation.sanitizedReason,
+    p_snapshot_data: selectedMessageIds.length > 0 ? { selected_message_ids: selectedMessageIds } : {},
+  });
+  if (reportErr || !reportId) {
     return { success: false, error: reportErr?.message || "Failed to submit report." };
   }
-
-  // Insert snapshot
-  const { error: snapshotErr } = await supabase.from("report_snapshots").insert({
-    report_id: report.id,
-    snapshot_data: snapshotData as unknown as Record<string, unknown>,
-  });
-
-  if (snapshotErr) {
-    console.error("Failed to insert report snapshot:", snapshotErr);
-  }
-
-  // Insert Audit Log (IDs only)
-  await supabase.from("audit_log").insert({
-    actor_id: user.id,
-    action: "report_created",
-    target: `report:${report.id}`,
-    metadata: {
-      target_type: params.target_type,
-      target_id: params.target_id,
-    },
-  });
-
-  return { success: true, data: { reportId: report.id } };
+  return { success: true, data: { reportId: reportId as string } };
 }
 
 /**
@@ -151,22 +98,23 @@ export async function createReportAction(params: {
  * Staff with moderator role only. Invariant D1: Only reads reports and snapshots, NEVER room tables!
  */
 export async function getModerationQueueAction(): Promise<ActionResult<ReportWithDetails[]>> {
-  const supabase = await createServerSupabaseClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const { supabase, user } = await createAuthenticatedSupabaseClient();
 
   if (!user) {
     return { success: false, error: "Unauthorized: Please sign in." };
   }
 
   // Check moderator role
-  const { data: modRole } = await supabase
+  const { data: modRole, error: modRoleError } = await supabase
     .from("app_roles")
     .select("role")
     .eq("user_id", user.id)
     .eq("role", "moderator")
-    .single();
+    .maybeSingle();
+
+  if (modRoleError) {
+    return { success: false, error: modRoleError.message };
+  }
 
   if (!modRole) {
     return { success: false, error: "Forbidden: Moderator role required." };
@@ -239,79 +187,35 @@ export async function requestJustificationAction(params: {
     return { success: false, error: deadlineVal.error || "Invalid deadline duration." };
   }
 
-  const supabase = await createServerSupabaseClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const { supabase, user } = await createAuthenticatedSupabaseClient();
 
   if (!user) {
     return { success: false, error: "Unauthorized: Please sign in." };
   }
 
   // Verify moderator role
-  const { data: modRole } = await supabase
+  const { data: modRole, error: modRoleError } = await supabase
     .from("app_roles")
     .select("role")
     .eq("user_id", user.id)
     .eq("role", "moderator")
-    .single();
+    .maybeSingle();
+
+  if (modRoleError) {
+    return { success: false, error: modRoleError.message };
+  }
 
   if (!modRole) {
     return { success: false, error: "Forbidden: Moderator role required." };
   }
 
-  const deadline = new Date(Date.now() + params.deadlineHours * 60 * 60 * 1000).toISOString();
-
-  // Update report status
-  const { error: updateErr } = await supabase
-    .from("reports")
-    .update({
-      status: "under_review",
-      assigned_moderator_id: user.id,
-      updated_at: new Date().toISOString(),
-    })
-    .eq("id", params.reportId);
-
-  if (updateErr) {
-    return { success: false, error: updateErr.message };
-  }
-
-  // Insert justification row
-  const { data: justification, error: justErr } = await supabase
-    .from("justifications")
-    .insert({
-      report_id: params.reportId,
-      accused_id: params.accusedId,
-      deadline,
-    })
-    .select("id")
-    .single();
-
-  if (justErr || !justification) {
-    return { success: false, error: justErr?.message || "Failed to create justification request." };
-  }
-
-  // Notify accused in inbox
-  await supabase.from("notifications").insert({
-    user_id: params.accusedId,
-    type: "system_announcement",
-    title: "Action Required: Justification requested by moderation",
-    body: `A moderator has requested your response to a report. Deadline: ${new Date(deadline).toLocaleString()}`,
-    action_url: "/blocked",
+  const { data: justificationId, error } = await supabase.rpc("request_report_justification", {
+    p_report_id: params.reportId,
+    p_accused_id: params.accusedId,
+    p_deadline_hours: params.deadlineHours,
   });
-
-  // Audit log
-  await supabase.from("audit_log").insert({
-    actor_id: user.id,
-    action: "justification_requested",
-    target: `report:${params.reportId}`,
-    metadata: {
-      accused_id: params.accusedId,
-      deadline_hours: params.deadlineHours,
-    },
-  });
-
-  return { success: true, data: { justificationId: justification.id } };
+  if (error || !justificationId) return { success: false, error: error?.message || "Failed to request justification." };
+  return { success: true, data: { justificationId: justificationId as string } };
 }
 
 /**
@@ -321,56 +225,25 @@ export async function submitJustificationAction(params: {
   justificationId: string;
   content: string;
 }): Promise<ActionResult<{ success: boolean }>> {
+  if (!params || !UUID_PATTERN.test(params.justificationId)) {
+    return { success: false, error: "Select a valid justification request." };
+  }
   const validation = validateJustificationInput(params.content);
   if (!validation.isValid || !validation.sanitizedContent) {
     return { success: false, error: validation.error || "Invalid justification content." };
   }
 
-  const supabase = await createServerSupabaseClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const { supabase, user } = await createAuthenticatedSupabaseClient({ allowRestrictedAccount: true });
 
   if (!user) {
     return { success: false, error: "Unauthorized: Please sign in." };
   }
 
-  // Fetch justification
-  const { data: justification, error: justErr } = await supabase
-    .from("justifications")
-    .select("id, report_id, accused_id, deadline")
-    .eq("id", params.justificationId)
-    .single();
-
-  if (justErr || !justification) {
-    return { success: false, error: "Justification request not found." };
-  }
-
-  if (justification.accused_id !== user.id) {
-    return { success: false, error: "Forbidden: You cannot respond to this justification." };
-  }
-
-  if (new Date() > new Date(justification.deadline)) {
-    return { success: false, error: "The deadline for this justification has passed." };
-  }
-
-  // Update justification content
-  const { error: updateErr } = await supabase
-    .from("justifications")
-    .update({ content: validation.sanitizedContent })
-    .eq("id", params.justificationId);
-
-  if (updateErr) {
-    return { success: false, error: updateErr.message };
-  }
-
-  // Audit log
-  await supabase.from("audit_log").insert({
-    actor_id: user.id,
-    action: "justification_submitted",
-    target: `justification:${params.justificationId}`,
-    metadata: { report_id: justification.report_id },
+  const { error } = await supabase.rpc("submit_report_justification", {
+    p_justification_id: params.justificationId,
+    p_content: validation.sanitizedContent,
   });
+  if (error) return { success: false, error: error.message };
 
   return { success: true, data: { success: true } };
 }
@@ -382,46 +255,32 @@ export async function dismissReportAction(params: {
   reportId: string;
   note?: string;
 }): Promise<ActionResult<{ success: boolean }>> {
-  const supabase = await createServerSupabaseClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const { supabase, user } = await createAuthenticatedSupabaseClient();
 
   if (!user) {
     return { success: false, error: "Unauthorized: Please sign in." };
   }
 
-  const { data: modRole } = await supabase
+  const { data: modRole, error: modRoleError } = await supabase
     .from("app_roles")
     .select("role")
     .eq("user_id", user.id)
     .eq("role", "moderator")
-    .single();
+    .maybeSingle();
+
+  if (modRoleError) {
+    return { success: false, error: modRoleError.message };
+  }
 
   if (!modRole) {
     return { success: false, error: "Forbidden: Moderator role required." };
   }
 
-  const { error: updateErr } = await supabase
-    .from("reports")
-    .update({
-      status: "dismissed",
-      assigned_moderator_id: user.id,
-      updated_at: new Date().toISOString(),
-    })
-    .eq("id", params.reportId);
-
-  if (updateErr) {
-    return { success: false, error: updateErr.message };
-  }
-
-  // Audit log
-  await supabase.from("audit_log").insert({
-    actor_id: user.id,
-    action: "report_dismissed",
-    target: `report:${params.reportId}`,
-    metadata: { note: params.note ? sanitizeText(params.note) : undefined },
+  const { error: updateErr } = await supabase.rpc("dismiss_moderation_report", {
+    p_report_id: params.reportId,
+    p_note: params.note ? sanitizeText(params.note) : null,
   });
+  if (updateErr) return { success: false, error: updateErr.message };
 
   return { success: true, data: { success: true } };
 }
@@ -435,63 +294,33 @@ export async function blockUserAction(params: {
   accusedId: string;
   reason?: string;
 }): Promise<ActionResult<{ success: boolean }>> {
-  const supabase = await createServerSupabaseClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const { supabase, user } = await createAuthenticatedSupabaseClient();
 
   if (!user) {
     return { success: false, error: "Unauthorized: Please sign in." };
   }
 
-  const { data: modRole } = await supabase
+  const { data: modRole, error: modRoleError } = await supabase
     .from("app_roles")
     .select("role")
     .eq("user_id", user.id)
     .eq("role", "moderator")
-    .single();
+    .maybeSingle();
+
+  if (modRoleError) {
+    return { success: false, error: modRoleError.message };
+  }
 
   if (!modRole) {
     return { success: false, error: "Forbidden: Moderator role required." };
   }
 
-  // Update profile to blocked
-  const { error: blockErr } = await supabase
-    .from("profiles")
-    .update({
-      is_blocked: true,
-      updated_at: new Date().toISOString(),
-    })
-    .eq("id", params.accusedId);
-
-  if (blockErr) {
-    return { success: false, error: blockErr.message };
-  }
-
-  // Update report status
-  const { error: repErr } = await supabase
-    .from("reports")
-    .update({
-      status: "blocked",
-      assigned_moderator_id: user.id,
-      updated_at: new Date().toISOString(),
-    })
-    .eq("id", params.reportId);
-
-  if (repErr) {
-    return { success: false, error: repErr.message };
-  }
-
-  // Audit log
-  await supabase.from("audit_log").insert({
-    actor_id: user.id,
-    action: "user_blocked",
-    target: `profile:${params.accusedId}`,
-    metadata: {
-      report_id: params.reportId,
-      reason: params.reason ? sanitizeText(params.reason) : undefined,
-    },
+  const { error } = await supabase.rpc("block_user_from_report", {
+    p_report_id: params.reportId,
+    p_accused_id: params.accusedId,
+    p_reason: params.reason ? sanitizeText(params.reason) : null,
   });
+  if (error) return { success: false, error: error.message };
 
   return { success: true, data: { success: true } };
 }
@@ -504,66 +333,26 @@ export async function submitAppealAction(params: {
   reportId: string;
   reason: string;
 }): Promise<ActionResult<{ appealId: string }>> {
+  if (!params || !UUID_PATTERN.test(params.reportId)) {
+    return { success: false, error: "Select a valid report." };
+  }
   const validation = validateAppealInput(params.reason);
   if (!validation.isValid || !validation.sanitizedReason) {
     return { success: false, error: validation.error || "Invalid appeal reason." };
   }
 
-  const supabase = await createServerSupabaseClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const { supabase, user } = await createAuthenticatedSupabaseClient({ allowRestrictedAccount: true });
 
   if (!user) {
     return { success: false, error: "Unauthorized: Please sign in." };
   }
 
-  // Check if an appeal already exists
-  const { data: existingAppeal } = await supabase
-    .from("appeals")
-    .select("id")
-    .eq("report_id", params.reportId)
-    .eq("appellant_id", user.id)
-    .single();
-
-  if (existingAppeal) {
-    return { success: false, error: "An appeal has already been submitted for this report." };
-  }
-
-  // Insert appeal
-  const { data: appeal, error: appealErr } = await supabase
-    .from("appeals")
-    .insert({
-      report_id: params.reportId,
-      appellant_id: user.id,
-      reason: validation.sanitizedReason,
-      status: "appealed",
-    })
-    .select("id")
-    .single();
-
-  if (appealErr || !appeal) {
-    return { success: false, error: appealErr?.message || "Failed to submit appeal." };
-  }
-
-  // Update report status
-  await supabase
-    .from("reports")
-    .update({
-      status: "appealed",
-      updated_at: new Date().toISOString(),
-    })
-    .eq("id", params.reportId);
-
-  // Audit log
-  await supabase.from("audit_log").insert({
-    actor_id: user.id,
-    action: "appeal_submitted",
-    target: `appeal:${appeal.id}`,
-    metadata: { report_id: params.reportId },
+  const { data: appealId, error } = await supabase.rpc("submit_moderation_appeal", {
+    p_report_id: params.reportId,
+    p_reason: validation.sanitizedReason,
   });
-
-  return { success: true, data: { appealId: appeal.id } };
+  if (error || !appealId) return { success: false, error: error?.message || "Failed to submit appeal." };
+  return { success: true, data: { appealId: appealId as string } };
 }
 
 /**
@@ -575,107 +364,33 @@ export async function resolveAppealAction(params: {
   decision: "approved" | "rejected";
   note?: string;
 }): Promise<ActionResult<{ success: boolean }>> {
-  const supabase = await createServerSupabaseClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const { supabase, user } = await createAuthenticatedSupabaseClient();
 
   if (!user) {
     return { success: false, error: "Unauthorized: Please sign in." };
   }
 
-  const { data: modRole } = await supabase
+  const { data: modRole, error: modRoleError } = await supabase
     .from("app_roles")
     .select("role")
     .eq("user_id", user.id)
     .eq("role", "moderator")
-    .single();
+    .maybeSingle();
+
+  if (modRoleError) {
+    return { success: false, error: modRoleError.message };
+  }
 
   if (!modRole) {
     return { success: false, error: "Forbidden: Moderator role required." };
   }
 
-  // Fetch appeal and associated report
-  const { data: appeal, error: appealErr } = await supabase
-    .from("appeals")
-    .select("id, report_id, appellant_id, status")
-    .eq("id", params.appealId)
-    .single();
-
-  if (appealErr || !appeal) {
-    return { success: false, error: "Appeal record not found." };
-  }
-
-  const { data: report, error: repErr } = await supabase
-    .from("reports")
-    .select("id, assigned_moderator_id")
-    .eq("id", appeal.report_id)
-    .single();
-
-  if (repErr || !report) {
-    return { success: false, error: "Associated report not found." };
-  }
-
-  // TWO-MODERATOR ENFORCEMENT: Deciding mod cannot be the blocking/assigned mod
-  if (report.assigned_moderator_id && report.assigned_moderator_id === user.id) {
-    return {
-      success: false,
-      error: "Two-moderator rule: An appeal cannot be decided by the same moderator who handled the initial report or block.",
-    };
-  }
-
-  if (params.decision === "approved") {
-    // Unblock appellant
-    await supabase
-      .from("profiles")
-      .update({
-        is_blocked: false,
-        updated_at: new Date().toISOString(),
-      })
-      .eq("id", appeal.appellant_id);
-
-    // Update appeal status
-    await supabase
-      .from("appeals")
-      .update({ status: "dismissed" })
-      .eq("id", params.appealId);
-
-    // Update report status
-    await supabase
-      .from("reports")
-      .update({
-        status: "dismissed",
-        updated_at: new Date().toISOString(),
-      })
-      .eq("id", appeal.report_id);
-  } else {
-    // Reject appeal: remains blocked
-    await supabase
-      .from("appeals")
-      .update({ status: "blocked" })
-      .eq("id", params.appealId);
-
-    await supabase
-      .from("reports")
-      .update({
-        status: "blocked",
-        updated_at: new Date().toISOString(),
-      })
-      .eq("id", appeal.report_id);
-  }
-
-  // Audit log
-  await supabase.from("audit_log").insert({
-    actor_id: user.id,
-    action: "appeal_resolved",
-    target: `appeal:${params.appealId}`,
-    metadata: {
-      decision: params.decision,
-      appellant_id: appeal.appellant_id,
-      blocking_mod_id: report.assigned_moderator_id,
-      deciding_mod_id: user.id,
-    },
+  const { error } = await supabase.rpc("resolve_moderation_appeal", {
+    p_appeal_id: params.appealId,
+    p_decision: params.decision,
+    p_note: params.note ? sanitizeText(params.note) : null,
   });
+  if (error) return { success: false, error: error.message };
 
   return { success: true, data: { success: true } };
 }

@@ -16,7 +16,7 @@ The application is structured into decoupled domain modules. Each module corresp
 | **Requests & Feed** | F2 | Posting team requests, skill tags, filter enforcement (year, department, gender), lead console. |
 | **Applications & Storage** | F3, F8 | Application submission, file uploads, file validation, applicant withdrawal, document deletion. |
 | **Invites & Selection** | F4 | Lead applicant selection, atomic invite acceptance, waitlisting, headcount tracking. |
-| **Room Lifecycle** | F5, F7 | Team room creation, follow-up request room linkage, lead transfer, member removal with reason. |
+| **Room Lifecycle** | F5, F7 | Team room creation and deletion, follow-up request room linkage, lead transfer, member removal with reason. |
 | **Inbox & Notifications** | F6, F11 | Notification creation, inbox UI, transactional emails via Resend, Web Push via VAPID. |
 | **Room Chat & Files** | F8 | Realtime WebSocket chat, message attachments, replies, emoji reactions, @mentions. |
 | **Task Management** | F9, F10 | Kanban board, single-level subtasks, assignees, deadlines, milestones, meeting scheduler. |
@@ -83,10 +83,10 @@ sequenceDiagram
 
     Invitee->>App: Click "Accept Invite" in Inbox
     App->>DB: Call accept_invite(application_id)
-    Note over DB: Lock team_requests row (FOR UPDATE)<br/>Verify status = selected AND unexpired<br/>Verify count(accepted) < headcount
+    Note over DB: Lock team_requests row (FOR UPDATE)<br/>Verify status is not closed<br/>Verify status = selected AND unexpired<br/>Verify count(accepted) < headcount
     alt Spots Available
         DB->>DB: Update application status to 'accepted'
-        DB->>DB: If team full or closed, trigger create_room_if_ready()
+        DB->>DB: If team is full or linked to an existing room, call create_room_if_ready()
         DB-->>App: Success (200)
         App-->>Invitee: Redirect to Room / Confirmation
     else Team Full / Expired
@@ -94,6 +94,8 @@ sequenceDiagram
         App-->>Invitee: Show "Team is full or invite expired"
     end
 ```
+
+Closing a request revokes pending invitations and creates a room only when accepted members exist (or the request already links to a room). Deleting a room preserves and closes its original request, clears the room link, notifies active members, and is blocked while linked follow-up requests remain. A room lead must transfer leadership before leaving; if no active student member can take over, the lead must delete the room instead.
 
 ### 2.4 Room Chat with Realtime Flow (F8)
 ```mermaid
@@ -189,8 +191,8 @@ All security boundaries are enforced in PostgreSQL at the database tier.
 | Function / Job | Trigger / Schedule | Owner / Scope | Responsibilities |
 |---|---|---|---|
 | `auth-hook` | Supabase Auth `before-user-created` | Server Security | Rejects non-college email domains and malformed addresses. |
-| `expire-invites` | Scheduled Cron (`0 * * * *` - hourly) | System Job | Marks expired selection & mentor invites as `expired`; notifies leads. |
-| `cleanup-resumes` | Scheduled Cron (`0 2 * * *` - daily 2 AM) | System Job | Hard deletes unselected applicant files 30 days post request close. |
+| `invite-expiration` | Vercel Cron (`0 * * * *` - hourly) | System Job | Atomically expires selected application invites, writes lead notifications/audit records, and requires `CRON_SECRET`. |
+| `application-file-retention` | Vercel Cron (`0 2 * * *` - daily 2 AM) | System Job | Uses the service role to hard-delete expired applicant files from current and legacy buckets, then removes metadata and audits IDs. |
 | `graduation-deactivation` | Scheduled Cron (`0 0 1 7 *` - July 1st) | System Job | Deactivates student accounts past expected graduation (`joining_year + 4`). |
 | `justification-reminder` | Scheduled Cron (`0 8 * * *` - daily 8 AM) | System Job | Checks pending moderation justification deadlines; auto-escalates. |
 | `ai-counter-reset` | Scheduled Cron (`0 0 * * *` - midnight) | System Job | Resets daily `@ai` query usage counter (`ai_usage`). |

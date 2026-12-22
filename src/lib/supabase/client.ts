@@ -1,8 +1,7 @@
 import { createBrowserClient } from "@supabase/ssr";
+import { getSupabasePublicConfig } from "./config";
 
 export function createClient() {
-  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || "https://placeholder.supabase.co";
-  const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "placeholder-anon-key";
-
-  return createBrowserClient(supabaseUrl, supabaseAnonKey);
+  const { url, anonKey } = getSupabasePublicConfig();
+  return createBrowserClient(url, anonKey);
 }

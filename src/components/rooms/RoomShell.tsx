@@ -3,17 +3,22 @@
 import React, { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import dynamic from "next/dynamic";
 import { Badge, Button, useToast } from "@/components/ui";
 import { DeleteProjectConfirmation } from "@/components/rooms/DeleteProjectConfirmation";
 import { MembersTab } from "./MembersTab";
 import { LeaveRoomModal } from "./LeaveRoomModal";
-import { ChatTab } from "@/components/chat/ChatTab";
-import { FilesTab } from "@/components/chat/FilesTab";
-import { TaskBoardTab, ProgressDashboardTab, MilestonesSection, MeetingsSection } from "@/components/tasks";
 import { leaveRoomAction, type RoomEventWithActor } from "@/server/actions/room-management";
 import { deleteProjectRoomAction } from "@/server/actions/rooms";
 import { getMilestonesAction, getMeetingsAction, type MeetingWithCreator } from "@/server/actions/tasks";
 import type { Room, TeamRequest, RoomMember, Profile, LeadTransfer, Milestone } from "@/types/database.types";
+
+const ChatTab = dynamic(() => import("@/components/chat/ChatTab").then((module) => module.ChatTab));
+const FilesTab = dynamic(() => import("@/components/chat/FilesTab").then((module) => module.FilesTab));
+const TaskBoardTab = dynamic(() => import("@/components/tasks/TaskBoardTab").then((module) => module.TaskBoardTab));
+const ProgressDashboardTab = dynamic(() => import("@/components/tasks/ProgressDashboardTab").then((module) => module.ProgressDashboardTab));
+const MilestonesSection = dynamic(() => import("@/components/tasks/MilestonesSection").then((module) => module.MilestonesSection));
+const MeetingsSection = dynamic(() => import("@/components/tasks/MeetingsSection").then((module) => module.MeetingsSection));
 
 export type RoomTab = "members" | "chat" | "tasks" | "files" | "deadlines" | "meetings" | "dashboard";
 
@@ -49,19 +54,21 @@ export const RoomShell: React.FC<RoomShellProps> = ({
   const title = room.team_requests?.title || "Project Room";
   const isLead = room.lead_id === currentUserId;
   const activeMembers = (room.room_members || []).filter((m) => m.status === "active");
-  const otherActiveMembersCount = activeMembers.filter((m) => m.user_id !== currentUserId).length;
+  const otherActiveMembersCount = activeMembers.filter(
+    (member) => member.user_id !== currentUserId && member.role !== "mentor",
+  ).length;
 
   const currentMember = (room.room_members || []).find((m) => m.user_id === currentUserId);
   const isMentor = currentMember?.role === "mentor";
   const canEditTaskBoard = isLead || !!currentMember?.can_edit_tasks;
   const canSetDeadlines = isLead || !!currentMember?.can_set_deadlines;
 
-  const handleDeleteRoom = async () => {
+  const handleDeleteRoom = async (confirmation: string) => {
     setIsDeletingRoom(true);
-    const result = await deleteProjectRoomAction(room.id);
+    const result = await deleteProjectRoomAction(room.id, confirmation);
     setIsDeletingRoom(false);
     if (result.success) {
-      showToast({ type: "success", title: "Project room deleted", description: "The room and its project data have been permanently removed." });
+      showToast({ type: "success", title: "Project room deleted", description: "The room was removed and its original team request was closed." });
       router.push("/rooms");
     } else {
       showToast({ type: "error", title: "Could not delete room", description: result.error || "Please try again." });

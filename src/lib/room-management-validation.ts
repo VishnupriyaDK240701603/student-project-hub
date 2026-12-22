@@ -9,6 +9,7 @@ export interface MemberPermissions {
   can_edit_tasks: boolean;
   can_set_deadlines: boolean;
   can_invite_mentors: boolean;
+  can_readd_members: boolean;
 }
 
 export interface ValidationResult {
@@ -51,12 +52,18 @@ export function sanitizeMemberPermissions(permissions: {
   can_edit_tasks?: boolean;
   can_set_deadlines?: boolean;
   can_invite_mentors?: boolean;
+  can_readd_members?: boolean;
 }): MemberPermissions {
   return {
     can_edit_tasks: Boolean(permissions.can_edit_tasks),
     can_set_deadlines: Boolean(permissions.can_set_deadlines),
     can_invite_mentors: Boolean(permissions.can_invite_mentors),
+    can_readd_members: Boolean(permissions.can_readd_members),
   };
+}
+
+export function canUserReAddMembers(isLead: boolean, permission: boolean): boolean {
+  return isLead || permission;
 }
 
 /**

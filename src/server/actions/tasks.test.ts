@@ -324,6 +324,12 @@ describe("Tasks Server Actions", () => {
         error: null,
       });
 
+      const taskAssigneesChain = createMockChain();
+      taskAssigneesChain.in = vi.fn().mockResolvedValue({
+        data: [{ task_id: "task-1", user_id: "user-test-1" }],
+        error: null,
+      });
+
       let rmCount = 0;
       mockFrom.mockImplementation((table: string) => {
         if (table === "room_members") {
@@ -331,6 +337,7 @@ describe("Tasks Server Actions", () => {
           return rmCount === 1 ? memberChain : membersListChain;
         }
         if (table === "tasks") return tasksChain;
+        if (table === "task_assignees") return taskAssigneesChain;
         return createMockChain();
       });
 
@@ -342,6 +349,7 @@ describe("Tasks Server Actions", () => {
       // Privacy check: only user-test-1 in membersProgress
       expect(result.data?.progress.membersProgress.length).toBe(1);
       expect(result.data?.progress.membersProgress[0].userId).toBe("user-test-1");
+      expect(taskAssigneesChain.in).toHaveBeenCalledWith("task_id", ["task-1", "task-2"]);
     });
 
     it("returns all members' individual progress for team lead", async () => {

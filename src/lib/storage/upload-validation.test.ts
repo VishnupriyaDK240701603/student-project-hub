@@ -11,6 +11,49 @@ describe("Prompt 8: Upload Pipeline and Security Validation", () => {
   const PDF_HEADER = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x37]); // %PDF-1.7
   const PNG_HEADER = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]); // PNG
   const ZIP_HEADER = new Uint8Array([0x50, 0x4b, 0x03, 0x04]); // PK\x03\x04
+  const OLE_HEADER = new Uint8Array([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]);
+
+  function createOfficeArchive(entries: string[]): Uint8Array {
+    const encoder = new TextEncoder();
+    const localRecords: Uint8Array[] = [];
+    const centralRecords: Uint8Array[] = [];
+    let localOffset = 0;
+
+    for (const entry of entries) {
+      const name = encoder.encode(entry);
+      const local = new Uint8Array(30 + name.length);
+      const localView = new DataView(local.buffer);
+      localView.setUint32(0, 0x04034b50, true);
+      localView.setUint16(4, 20, true);
+      localView.setUint16(26, name.length, true);
+      local.set(name, 30);
+      localRecords.push(local);
+
+      const central = new Uint8Array(46 + name.length);
+      const centralView = new DataView(central.buffer);
+      centralView.setUint32(0, 0x02014b50, true);
+      centralView.setUint16(4, 20, true);
+      centralView.setUint16(6, 20, true);
+      centralView.setUint16(28, name.length, true);
+      centralView.setUint32(42, localOffset, true);
+      central.set(name, 46);
+      centralRecords.push(central);
+      localOffset += local.length;
+    }
+
+    const centralSize = centralRecords.reduce((size, record) => size + record.length, 0);
+    const endRecord = new Uint8Array(22);
+    const endView = new DataView(endRecord.buffer);
+    endView.setUint32(0, 0x06054b50, true);
+    endView.setUint16(8, entries.length, true);
+    endView.setUint16(10, entries.length, true);
+    endView.setUint32(12, centralSize, true);
+    endView.setUint32(16, localOffset, true);
+    return new Uint8Array([...localRecords, ...centralRecords, endRecord].reduce(
+      (all, record) => [...all, ...record],
+      [] as number[],
+    ));
+  }
 
   describe("1. Explicit Blocklist & Disguised Executable Rejection", () => {
     it("rejects raw .zip files", () => {
@@ -68,15 +111,45 @@ describe("Prompt 8: Upload Pipeline and Security Validation", () => {
     });
 
     it("accepts valid Word .docx file with Office zip container header", () => {
+      const officeBytes = createOfficeArchive(["[Content_Types].xml", "word/document.xml"]);
       const res = validateUploadFile(
         "report.docx",
         "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        30000,
-        ZIP_HEADER,
+        officeBytes.length,
+        officeBytes,
       );
       expect(res.valid).toBe(true);
     });
 
+    it("rejects an Office file that only has a ZIP header", () => {
+      const res = validateUploadFile(
+        "report.docx",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        ZIP_HEADER.length,
+        ZIP_HEADER,
+      );
+      expect(res.valid).toBe(false);
+      expect(res.error).toContain("Required package structure");
+    });
+
+    it("requires legacy Office formats to use the compound-document signature", () => {
+      expect(validateUploadFile("report.doc", "application/msword", 8, OLE_HEADER).valid).toBe(true);
+      expect(validateUploadFile("report.doc", "application/msword", 8, ZIP_HEADER).valid).toBe(false);
+    });
+
+    it("rejects MIME types that contradict the extension", () => {
+      const result = validateUploadFile("resume.pdf", "image/png", PDF_HEADER.length, PDF_HEADER);
+      expect(result.valid).toBe(false);
+      expect(result.error).toContain("does not match its extension");
+    });
+
+    it("checks the entire supplied text file for embedded binary null bytes", () => {
+      const textBytes = new Uint8Array(64);
+      textBytes[63] = 0;
+      const result = validateUploadFile("resume.txt", "text/plain", textBytes.length, textBytes);
+      expect(result.valid).toBe(false);
+      expect(result.error).toContain("Binary file");
+    });
     it("rejects disallowed file extensions (e.g. .mp4, .py, .js)", () => {
       const res1 = validateUploadFile("script.py", "text/x-python", 100);
       expect(res1.valid).toBe(false);

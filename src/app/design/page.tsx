@@ -147,7 +147,7 @@ export default function DesignSystemPage() {
 
               <Input
                 label="College Email"
-                placeholder="aditi.s.22.cse@rajlakshmi.edu.in"
+                placeholder="aditi.s.22.cse@rajalakshmi.edu.in"
                 error="Must match student pattern: name.initial.year.dept"
               />
 

@@ -17,6 +17,9 @@ export interface CreateRequestInput {
 export interface RequestFeedFilter {
   search?: string;
   department?: string;
+  gender?: GenderEnum;
+  tag?: string;
+  resumeRequired?: boolean;
   year?: number;
   page?: number;
   limit?: number;
@@ -51,7 +54,7 @@ export function validateRequestData(input: CreateRequestInput): {
     return { valid: false, error: "Role needed must be between 1 and 100 characters." };
   }
 
-  if (typeof input.headcount !== "number" || input.headcount < 1 || input.headcount > 10) {
+  if (!Number.isInteger(input.headcount) || input.headcount < 1 || input.headcount > 10) {
     return { valid: false, error: "Headcount must be between 1 and 10." };
   }
 

@@ -47,5 +47,5 @@ export const collegeConfig = {
 ## 3. Database Deployment
 
 1. Create a new Supabase project for the institution.
-2. Run `supabase/full_schema_setup.sql` in the Supabase SQL Editor.
-3. Configure Google OAuth with the college domain redirect URI in the Supabase Auth settings.
+2. Apply the SQL files in `supabase/migrations/` in ascending filename order. Do not run the legacy setup or grant scripts; they are disabled because they can drop data or weaken row-level security.
+3. Configure the server-only `SUPABASE_SERVICE_ROLE_KEY` and Google OAuth redirect URI in the deployment and Supabase Auth settings.

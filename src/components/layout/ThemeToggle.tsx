@@ -1,7 +1,6 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { IconButton } from "@/components/ui";
 
 export const ThemeToggle: React.FC<{ className?: string }> = ({ className = "" }) => {
   const [isDark, setIsDark] = useState<boolean>(false);
@@ -36,34 +35,21 @@ export const ThemeToggle: React.FC<{ className?: string }> = ({ className = "" }
   }
 
   return (
-    <IconButton
+    <button
+      type="button"
       aria-label={isDark ? "Switch to light mode" : "Switch to dark mode"}
       onClick={toggleTheme}
-      variant="ghost"
-      size="sm"
-      className={className}
+      aria-pressed={isDark}
+      title={isDark ? "Switch to light mode" : "Switch to dark mode"}
+      className={`relative h-10 w-[4.5rem] overflow-hidden rounded-full border transition-all duration-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 focus-visible:ring-offset-2 ${className} ${isDark ? "border-indigo-200/30 bg-gradient-to-r from-slate-800 to-indigo-950" : "border-amber-200 bg-gradient-to-r from-sky-300 to-amber-200"}`}
     >
-      {isDark ? (
-        // Sun icon for light mode
-        <svg className="h-5 w-5 text-amber-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-          <path
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            strokeWidth={2}
-            d="M12 3v1m0 16v1m9-9h-1M4 12H3m15.364 6.364l-.707-.707M6.343 6.343l-.707-.707m12.728 0l-.707.707M6.343 17.657l-.707.707M16 12a4 4 0 11-8 0 4 4 0 018 0z"
-          />
-        </svg>
-      ) : (
-        // Moon icon for dark mode
-        <svg className="h-5 w-5 text-emerald-100" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-          <path
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            strokeWidth={2}
-            d="M20.354 15.354A9 9 0 018.646 3.646 9.003 9.003 0 0012 21a9.003 9.003 0 008.354-5.646z"
-          />
-        </svg>
-      )}
-    </IconButton>
+      <span aria-hidden="true" className="absolute inset-x-1 bottom-1 h-3 rounded-full bg-emerald-950/20" />
+      <span aria-hidden="true" className={`absolute bottom-1 left-1 h-7 w-7 rounded-full border border-white/70 bg-white/25 shadow-[inset_1px_1px_3px_rgba(255,255,255,.8),0_2px_5px_rgba(0,0,0,.22)] backdrop-blur-[1px] transition-transform duration-500 ${isDark ? "translate-x-8" : "translate-x-0"}`}>
+        <span className={`absolute left-1/2 top-1/2 h-3.5 w-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full ${isDark ? "bg-slate-200 shadow-[0_0_8px_rgba(255,255,255,.6)]" : "bg-amber-300 shadow-[0_0_8px_rgba(255,245,180,.9)]"}`} />
+        <span className="absolute left-1.5 top-1 h-2 w-1 rounded-full bg-white/80 rotate-45" />
+      </span>
+      <span aria-hidden="true" className={`absolute right-1.5 top-1.5 text-[9px] transition-opacity ${isDark ? "opacity-100" : "opacity-30"}`}>✦</span>
+      <span aria-hidden="true" className={`absolute left-1.5 top-1.5 text-[9px] transition-opacity ${isDark ? "opacity-20" : "opacity-100"}`}>☀</span>
+    </button>
   );
 };

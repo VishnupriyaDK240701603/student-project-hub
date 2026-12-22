@@ -17,6 +17,12 @@ export function sanitizeText(input: string): string {
     .trim();
 }
 
+export function sanitizeDisplayName(input: string): string {
+  return Array.from(
+    sanitizeText(input.replace(/[\u0000-\u001f\u007f]/g, " ")).replace(/\s+/g, " ").trim(),
+  ).slice(0, 100).join("");
+}
+
 export function escapeHtml(str: string): string {
   if (!str) return "";
   const map: Record<string, string> = {

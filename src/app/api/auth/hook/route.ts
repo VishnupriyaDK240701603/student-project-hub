@@ -1,82 +1,62 @@
+import { createHmac, timingSafeEqual } from "node:crypto";
 import { NextResponse } from "next/server";
-import { parseCollegeEmail } from "@/lib/auth/parse-email";
+import { parseConfiguredSignInEmail } from "@/lib/auth/environment";
 
-/**
- * Supabase Auth Hook: before-user-created
- * 
- * Validates that the email belongs to the college domain and matches
- * either the student or staff pattern. Rejects all other emails.
- * 
- * In non-production environments, emails listed in DEMO_ALLOWED_EMAILS
- * are also allowed (they must still match a valid pattern).
- */
-export async function POST(request: Request) {
+export const runtime = "nodejs";
+
+function verifyHookSignature(rawBody: string, headers: Headers): boolean {
+  const secret = process.env.BEFORE_USER_CREATED_HOOK_SECRET;
+  const id = headers.get("webhook-id");
+  const timestampText = headers.get("webhook-timestamp");
+  const signatures = headers.get("webhook-signature");
+  if (!secret || !id || !timestampText || !signatures) return false;
+  const timestamp = Number(timestampText);
+  if (!Number.isInteger(timestamp) || Math.abs(Date.now() / 1000 - timestamp) > 300) return false;
+
+  const encodedSecret = secret.startsWith("v1,whsec_") ? secret.slice("v1,whsec_".length) : "";
+  if (!encodedSecret) return false;
+  let key: Buffer;
   try {
-    const payload = await request.json();
-    const email: string = payload?.record?.email ?? payload?.email ?? "";
-
-    if (!email) {
-      return NextResponse.json(
-        { error: "No email provided" },
-        { status: 400 },
-      );
-    }
-
-    const appEnv = process.env.APP_ENV ?? "local";
-    const demoEmails = (process.env.DEMO_ALLOWED_EMAILS ?? "")
-      .split(",")
-      .map((e) => e.trim())
-      .filter(Boolean);
-
-    // In non-production, allow demo emails (but they must still parse correctly)
-    const isDemoAllowed =
-      appEnv !== "production" &&
-      demoEmails.some((de) => de.toLowerCase() === email.trim().toLowerCase());
-
-    const parsed = parseCollegeEmail(email);
-
-    if (!parsed && !isDemoAllowed) {
-      return NextResponse.json(
-        {
-          error: {
-            http_code: 403,
-            message: "Only verified college email addresses are permitted to sign in.",
-          },
-        },
-        { status: 403 },
-      );
-    }
-
-    // If demo allowed but doesn't parse, still reject (must be a valid pattern)
-    if (!parsed) {
-      return NextResponse.json(
-        {
-          error: {
-            http_code: 403,
-            message: "Demo email does not match a valid college email pattern.",
-          },
-        },
-        { status: 403 },
-      );
-    }
-
-    // Email is valid, allow user creation
-    return NextResponse.json({
-      user: {
-        email: parsed.email,
-        user_metadata: {
-          display_name: `${parsed.name.charAt(0).toUpperCase() + parsed.name.slice(1)} ${parsed.initial.toUpperCase()}`,
-          kind: parsed.kind,
-          admission_year: parsed.year,
-          department: parsed.department,
-        },
-      },
-    });
-  } catch (err) {
-    console.error("Auth hook error:", err);
-    return NextResponse.json(
-      { error: "Internal server error in auth hook" },
-      { status: 500 },
-    );
+    key = Buffer.from(encodedSecret, "base64");
+  } catch {
+    return false;
   }
+  if (key.length === 0) return false;
+
+  const expected = createHmac("sha256", key).update(`${id}.${timestampText}.${rawBody}`).digest();
+  return signatures.split(/\s+/).some((entry) => {
+    const [version, value] = entry.split(",", 2);
+    if (version !== "v1" || !value) return false;
+    try {
+      const candidate = Buffer.from(value, "base64");
+      return candidate.length === expected.length && timingSafeEqual(candidate, expected);
+    } catch {
+      return false;
+    }
+  });
+}
+
+export async function POST(request: Request) {
+  const rawBody = await request.text();
+  if (rawBody.length > 32_768) {
+    return NextResponse.json({ error: { http_code: 400, message: "Invalid hook payload." } }, { status: 400 });
+  }
+  if (!verifyHookSignature(rawBody, request.headers)) {
+    return NextResponse.json({ error: { http_code: 401, message: "Unauthorized auth hook request." } }, { status: 401 });
+  }
+
+  let payload: { user?: { email?: string }; record?: { email?: string } };
+  try {
+    payload = JSON.parse(rawBody);
+  } catch {
+    return NextResponse.json({ error: { http_code: 400, message: "Invalid hook payload." } }, { status: 400 });
+  }
+
+  const email = payload?.user?.email ?? payload?.record?.email ?? "";
+  if (!email || !parseConfiguredSignInEmail(email)) {
+    return NextResponse.json({
+      error: { http_code: 403, message: "Only authorized college or named demo accounts may sign in." },
+    }, { status: 403 });
+  }
+  return NextResponse.json({});
 }

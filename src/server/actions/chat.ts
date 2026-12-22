@@ -1,6 +1,7 @@
 "use server";
 
 import { createServerSupabaseClient } from "@/lib/supabase/server";
+import { createAuthenticatedSupabaseClient } from "@/lib/supabase/authenticated-client";
 import {
   validateChatMessage,
   validateReaction,
@@ -50,6 +51,17 @@ async function verifyRoomMembership(
   };
 }
 
+async function insertMentions(
+  supabase: Awaited<ReturnType<typeof createServerSupabaseClient>>,
+  messageId: string,
+  userIds: string[],
+) {
+  if (userIds.length === 0) return;
+  await supabase.from("mentions").insert(
+    userIds.map((mentioned_user_id) => ({ message_id: messageId, mentioned_user_id })),
+  );
+}
+
 // ---------- Messages ----------
 
 /**
@@ -62,10 +74,7 @@ export async function sendMessageAction(
   replyToId?: string | null,
   attachmentIds?: string[],
 ): Promise<ActionResult<{ message: Message }>> {
-  const supabase = await createServerSupabaseClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const { supabase, user } = await createAuthenticatedSupabaseClient();
 
   if (!user) {
     return { success: false, error: "Unauthorized: Please sign in." };
@@ -125,19 +134,22 @@ export async function sendMessageAction(
   }
 
   // Insert mentions
-  if (validation.extractedMentions && validation.extractedMentions.length > 0) {
-    const mentionRows = validation.extractedMentions.map((userId) => ({
-      message_id: message.id,
-      mentioned_user_id: userId,
-    }));
-
-    await supabase.from("mentions").insert(mentionRows);
-  }
+  await insertMentions(supabase, message.id, validation.extractedMentions || []);
 
   // Link attachments to message (update room_files with message reference if needed)
   if (attachmentIds && attachmentIds.length > 0) {
-    // Attachments are uploaded separately and linked by the client
-    // No additional server action needed here for v1
+    const { data: linkedFiles, error: linkError } = await supabase
+      .from("room_files")
+      .update({ message_id: message.id })
+      .in("id", attachmentIds)
+      .eq("room_id", roomId)
+      .eq("uploaded_by", user.id)
+      .is("message_id", null)
+      .select("id");
+    if (linkError || (linkedFiles?.length ?? 0) !== new Set(attachmentIds).size) {
+      await supabase.from("messages").delete().eq("id", message.id);
+      return { success: false, error: linkError?.message || "One or more attachments are unavailable." };
+    }
   }
 
   return { success: true, data: { message: message as Message } };
@@ -150,10 +162,7 @@ export async function editMessageAction(
   messageId: string,
   newContent: string,
 ): Promise<ActionResult<{ message: Message }>> {
-  const supabase = await createServerSupabaseClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const { supabase, user } = await createAuthenticatedSupabaseClient();
 
   if (!user) {
     return { success: false, error: "Unauthorized" };
@@ -176,6 +185,11 @@ export async function editMessageAction(
 
   if (existing.is_deleted) {
     return { success: false, error: "Cannot edit a deleted message." };
+  }
+
+  const membership = await verifyRoomMembership(supabase as never, user.id, existing.room_id);
+  if (!membership.isMember) {
+    return { success: false, error: "Only active room members can edit messages." };
   }
 
   // Fetch member IDs for mention validation
@@ -209,13 +223,7 @@ export async function editMessageAction(
 
   // Re-insert mentions (delete old, add new)
   await supabase.from("mentions").delete().eq("message_id", messageId);
-  if (validation.extractedMentions && validation.extractedMentions.length > 0) {
-    const mentionRows = validation.extractedMentions.map((userId) => ({
-      message_id: messageId,
-      mentioned_user_id: userId,
-    }));
-    await supabase.from("mentions").insert(mentionRows);
-  }
+  await insertMentions(supabase, messageId, validation.extractedMentions || []);
 
   return { success: true, data: { message: updated as Message } };
 }
@@ -226,10 +234,7 @@ export async function editMessageAction(
 export async function deleteMessageAction(
   messageId: string,
 ): Promise<ActionResult<null>> {
-  const supabase = await createServerSupabaseClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const { supabase, user } = await createAuthenticatedSupabaseClient();
 
   if (!user) {
     return { success: false, error: "Unauthorized" };
@@ -247,6 +252,11 @@ export async function deleteMessageAction(
 
   if (existing.sender_id !== user.id) {
     return { success: false, error: "You can only delete your own messages." };
+  }
+
+  const membership = await verifyRoomMembership(supabase as never, user.id, existing.room_id);
+  if (!membership.isMember) {
+    return { success: false, error: "Only active room members can delete messages." };
   }
 
   const { error: updateError } = await supabase
@@ -277,10 +287,7 @@ export async function getMessagesAction(
   cursor?: string, // ISO timestamp for pagination
   limit: number = 50,
 ): Promise<ActionResult<{ messages: MessageWithSender[]; hasMore: boolean }>> {
-  const supabase = await createServerSupabaseClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const { supabase, user } = await createAuthenticatedSupabaseClient();
 
   if (!user) {
     return { success: false, error: "Unauthorized" };
@@ -331,11 +338,8 @@ export async function getMessagesAction(
 export async function toggleReactionAction(
   messageId: string,
   emoji: string,
-): Promise<ActionResult<{ added: boolean }>> {
-  const supabase = await createServerSupabaseClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+): Promise<ActionResult<{ added: boolean; reaction?: Reaction; reactionId?: string }>> {
+  const { supabase, user } = await createAuthenticatedSupabaseClient();
 
   if (!user) {
     return { success: false, error: "Unauthorized" };
@@ -373,8 +377,12 @@ export async function toggleReactionAction(
 
   if (existing) {
     // Remove reaction
-    await supabase.from("reactions").delete().eq("id", existing.id);
-    return { success: true, data: { added: false } };
+    const { error: deleteError } = await supabase
+      .from("reactions")
+      .delete()
+      .eq("id", existing.id);
+    if (deleteError) return { success: false, error: deleteError.message };
+    return { success: true, data: { added: false, reactionId: existing.id } };
   }
 
   // Check limit
@@ -392,17 +400,23 @@ export async function toggleReactionAction(
   }
 
   // Add reaction
-  const { error: insertError } = await supabase.from("reactions").insert({
-    message_id: messageId,
-    user_id: user.id,
-    emoji,
-  });
+  const { data: reaction, error: insertError } = await supabase
+    .from("reactions")
+    .insert({
+      message_id: messageId,
+      room_id: message.room_id,
+      user_id: user.id,
+      emoji,
+    })
+    .select("*")
+    .single();
 
   if (insertError) {
     return { success: false, error: insertError.message };
   }
+  if (!reaction) return { success: false, error: "Reaction could not be saved." };
 
-  return { success: true, data: { added: true } };
+  return { success: true, data: { added: true, reaction: reaction as Reaction } };
 }
 
 // ---------- Room Files ----------
@@ -417,10 +431,7 @@ export async function uploadRoomFileAction(
   fileSizeBytes: number,
   fileBase64: string,
 ): Promise<ActionResult<{ file: RoomFile }>> {
-  const supabase = await createServerSupabaseClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const { supabase, user } = await createAuthenticatedSupabaseClient();
 
   if (!user) {
     return { success: false, error: "Unauthorized" };
@@ -434,7 +445,11 @@ export async function uploadRoomFileAction(
 
   // Validate the file
   const fileBytes = Uint8Array.from(atob(fileBase64), (c) => c.charCodeAt(0));
-  const validation = validateUploadFile(fileName, fileType, fileSizeBytes, fileBytes.slice(0, 512));
+  const actualSize = fileBytes.byteLength;
+  if (actualSize !== fileSizeBytes) {
+    return { success: false, error: "The declared file size does not match the uploaded file." };
+  }
+  const validation = validateUploadFile(fileName, fileType, actualSize, fileBytes);
   if (!validation.valid) {
     return { success: false, error: validation.error };
   }
@@ -445,7 +460,7 @@ export async function uploadRoomFileAction(
   const { error: uploadError } = await supabase.storage
     .from("room-files")
     .upload(storagePath, fileBytes, {
-      contentType: fileType,
+      contentType: validation.detectedType || fileType,
       upsert: false,
     });
 
@@ -462,8 +477,8 @@ export async function uploadRoomFileAction(
       uploaded_by: user.id,
       storage_path: storagePath,
       file_name: validation.sanitizedFilename || fileName,
-      file_type: fileType,
-      file_size_bytes: fileSizeBytes,
+      file_type: validation.detectedType || fileType,
+      file_size_bytes: actualSize,
     })
     .select()
     .single();
@@ -479,8 +494,8 @@ export async function uploadRoomFileAction(
         uploader_id: user.id,
         storage_path: storagePath,
         file_name: validation.sanitizedFilename || fileName,
-        mime_type: fileType,
-        file_size_bytes: fileSizeBytes,
+        mime_type: validation.detectedType || fileType,
+        file_size_bytes: actualSize,
       } as unknown as Record<string, unknown>)
       .select()
       .single();
@@ -499,8 +514,8 @@ export async function uploadRoomFileAction(
     uploaded_by: (fileRecord.uploaded_by || fileRecord.uploader_id) as string,
     storage_path: fileRecord.storage_path as string,
     file_name: fileRecord.file_name as string,
-    file_type: (fileRecord.file_type || fileRecord.mime_type || fileType) as string,
-    file_size_bytes: (fileRecord.file_size_bytes ?? fileSizeBytes) as number,
+    file_type: (fileRecord.file_type || fileRecord.mime_type || validation.detectedType || fileType) as string,
+    file_size_bytes: (fileRecord.file_size_bytes ?? actualSize) as number,
     created_at: fileRecord.created_at as string,
   };
 
@@ -512,7 +527,7 @@ export async function uploadRoomFileAction(
     metadata: {
       room_id: roomId,
       file_name: validation.sanitizedFilename,
-      file_size: fileSizeBytes,
+      file_size: actualSize,
     },
   });
 
@@ -525,10 +540,7 @@ export async function uploadRoomFileAction(
 export async function deleteRoomFileAction(
   fileId: string,
 ): Promise<ActionResult<null>> {
-  const supabase = await createServerSupabaseClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const { supabase, user } = await createAuthenticatedSupabaseClient();
 
   if (!user) {
     return { success: false, error: "Unauthorized" };
@@ -591,10 +603,7 @@ export async function deleteRoomFileAction(
 export async function getRoomFilesAction(
   roomId: string,
 ): Promise<ActionResult<RoomFileWithUploader[]>> {
-  const supabase = await createServerSupabaseClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const { supabase, user } = await createAuthenticatedSupabaseClient();
 
   if (!user) {
     return { success: false, error: "Unauthorized" };
@@ -649,10 +658,7 @@ export async function getRoomFilesAction(
 export async function getFileDownloadUrlAction(
   fileId: string,
 ): Promise<ActionResult<{ url: string }>> {
-  const supabase = await createServerSupabaseClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const { supabase, user } = await createAuthenticatedSupabaseClient();
 
   if (!user) {
     return { success: false, error: "Unauthorized" };

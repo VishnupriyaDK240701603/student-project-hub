@@ -1,7 +1,7 @@
 import React from "react";
 import Link from "next/link";
 import { redirect } from "next/navigation";
-import { createServerSupabaseClient } from "@/lib/supabase/server";
+import { createAuthenticatedSupabaseClient } from "@/lib/supabase/authenticated-client";
 import { AppShell } from "@/components/layout/AppShell";
 import { RoomCard } from "@/components/rooms/RoomCard";
 import { Button } from "@/components/ui/Button";
@@ -13,26 +13,13 @@ export const metadata = {
 };
 
 export default async function RoomsPage() {
-  const supabase = await createServerSupabaseClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const { user, profile } = await createAuthenticatedSupabaseClient();
 
   if (!user) {
     redirect("/login");
   }
 
-  // Fetch user profile and active rooms concurrently
-  const [profileRes, roomsRes] = await Promise.all([
-    supabase
-      .from("profiles")
-      .select("display_name, department, kind")
-      .eq("id", user.id)
-      .maybeSingle(),
-    getMyRoomsAction(),
-  ]);
-
-  const profile = profileRes.data;
+  const roomsRes = await getMyRoomsAction();
   const rooms = roomsRes.success && roomsRes.data ? roomsRes.data : [];
 
   return (

@@ -160,7 +160,7 @@ export const CreateRequestModal: React.FC<CreateRequestModalProps> = ({
             label="Headcount (Spots Needed)"
             value={headcount.toString()}
             onChange={(e) => setHeadcount(Number(e.target.value))}
-            options={[1, 2, 3, 4, 5, 6, 7, 8].map((n) => ({
+            options={Array.from({ length: 10 }, (_, index) => index + 1).map((n) => ({
               value: n.toString(),
               label: `${n} Member${n > 1 ? "s" : ""}`,
             }))}

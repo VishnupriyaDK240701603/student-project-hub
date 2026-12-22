@@ -9,14 +9,15 @@ import {
   deleteMessageAction,
   toggleReactionAction,
   type MessageWithSender,
+  type ReactionWithUser,
 } from "@/server/actions/chat";
 import { askRoomAiAction } from "@/server/actions/ai";
 import { PlanCard } from "@/components/ai/PlanCard";
 import type { AiPlanProposal } from "@/lib/ai/plan-schema";
 import { MessageBubble } from "./MessageBubble";
 import { MessageInput } from "./MessageInput";
-import { Skeleton } from "@/components/ui";
-import type { Profile, RoomMember } from "@/types/database.types";
+import { Skeleton, useToast } from "@/components/ui";
+import type { Message, Profile, Reaction, RoomMember } from "@/types/database.types";
 
 interface ChatTabProps {
   roomId: string;
@@ -31,6 +32,7 @@ export const ChatTab: React.FC<ChatTabProps> = ({
   members,
   isLead,
 }) => {
+  const { showToast } = useToast();
   const [messages, setMessages] = useState<MessageWithSender[]>([]);
   const [loading, setLoading] = useState(true);
   const [hasMore, setHasMore] = useState(false);
@@ -99,17 +101,22 @@ export const ChatTab: React.FC<ChatTabProps> = ({
           table: "messages",
           filter: `room_id=eq.${roomId}`,
         },
-        async () => {
-          // Fetch full message with sender info
-          const res = await getMessagesAction(roomId, undefined, 1);
-          if (res.success && res.data && res.data.messages.length > 0) {
-            const latestMsg = res.data.messages[res.data.messages.length - 1];
-            setMessages((prev) => {
-              // Avoid duplicates
-              if (prev.find((m) => m.id === latestMsg.id)) return prev;
-              return [...prev, latestMsg];
-            });
-          }
+        (payload) => {
+          const incoming = payload.new as Message;
+          if (!incoming.id || incoming.room_id !== roomId) return;
+          const sender = activeMembers.find((member) => member.user_id === incoming.sender_id);
+          const message: MessageWithSender = {
+            ...incoming,
+            profiles: sender?.profiles
+              ? { display_name: sender.profiles.display_name, department: sender.profiles.department }
+              : null,
+            reactions: [],
+            mentions: [],
+          };
+          setMessages((prev) => {
+            if (prev.some((item) => item.id === message.id)) return prev;
+            return [...prev, message];
+          });
         },
       )
       .on(
@@ -147,13 +154,41 @@ export const ChatTab: React.FC<ChatTabProps> = ({
           event: "*",
           schema: "public",
           table: "reactions",
+          filter: `room_id=eq.${roomId}`,
         },
-        async () => {
-          // Re-fetch latest messages to get updated reactions
-          const res = await getMessagesAction(roomId);
-          if (res.success && res.data) {
-            setMessages(res.data.messages);
+        (payload) => {
+          const change = payload as unknown as {
+            eventType: "INSERT" | "UPDATE" | "DELETE";
+            new: Partial<Reaction>;
+            old: Partial<Reaction>;
+          };
+          if (change.eventType === "DELETE") {
+            if (!change.old.id) return;
+            setMessages((prev) => prev.map((message) => ({
+              ...message,
+              reactions: message.reactions.filter((reaction) => reaction.id !== change.old.id),
+            })));
+            return;
           }
+
+          const row = change.new;
+          if (!row.id || !row.message_id) return;
+          const reactor = activeMembers.find((member) => member.user_id === row.user_id);
+          const reaction = {
+            ...row,
+            profiles: reactor?.profiles ? { display_name: reactor.profiles.display_name } : null,
+          } as ReactionWithUser;
+          setMessages((prev) => prev.map((message) => {
+            if (message.id !== row.message_id) return message;
+            if (change.eventType === "UPDATE") {
+              return {
+                ...message,
+                reactions: message.reactions.map((item) => item.id === reaction.id ? reaction : item),
+              };
+            }
+            if (message.reactions.some((item) => item.id === reaction.id)) return message;
+            return { ...message, reactions: [...message.reactions, reaction] };
+          }));
         },
       )
       .subscribe();
@@ -161,7 +196,7 @@ export const ChatTab: React.FC<ChatTabProps> = ({
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [roomId]);
+  }, [activeMembers, roomId]);
 
   // Load older messages
   const loadMore = useCallback(async () => {
@@ -218,6 +253,8 @@ export const ChatTab: React.FC<ChatTabProps> = ({
                 sender_id: "ai-assistant",
                 content: aiRes.data.cleanText,
                 reply_to_id: res.data?.message?.id || null,
+                parent_message_id: res.data?.message?.id || null,
+                metadata: {},
                 is_edited: false,
                 is_deleted: false,
                 created_at: new Date().toISOString(),
@@ -238,6 +275,8 @@ export const ChatTab: React.FC<ChatTabProps> = ({
                 sender_id: "ai-assistant",
                 content: `⚠️ ${aiRes.error}`,
                 reply_to_id: res.data?.message?.id || null,
+                parent_message_id: res.data?.message?.id || null,
+                metadata: {},
                 is_edited: false,
                 is_deleted: false,
                 created_at: new Date().toISOString(),
@@ -255,6 +294,8 @@ export const ChatTab: React.FC<ChatTabProps> = ({
               sender_id: "ai-assistant",
               content: "The AI assistant could not complete that request. Please try again.",
               reply_to_id: res.data?.message?.id || null,
+              parent_message_id: res.data?.message?.id || null,
+              metadata: {},
               is_edited: false,
               is_deleted: false,
               created_at: new Date().toISOString(),
@@ -313,10 +354,41 @@ export const ChatTab: React.FC<ChatTabProps> = ({
   // Handle toggling a reaction
   const handleReaction = useCallback(
     async (messageId: string, emoji: string) => {
-      await toggleReactionAction(messageId, emoji);
-      // Realtime subscription will update reactions
+      const result = await toggleReactionAction(messageId, emoji);
+      const data = result.data;
+      if (!result.success || !data) {
+        showToast({
+          type: "error",
+          title: "Reaction failed",
+          description: result.error || "Could not update your reaction.",
+        });
+        return;
+      }
+
+      if (data.added && data.reaction) {
+        const member = activeMembers.find((item) => item.user_id === data.reaction?.user_id);
+        const reaction: ReactionWithUser = {
+          ...data.reaction,
+          profiles: member?.profiles ? { display_name: member.profiles.display_name } : null,
+        };
+        setMessages((prev) =>
+          prev.map((message) =>
+            message.id === messageId &&
+            !message.reactions.some((item) => item.id === reaction.id)
+              ? { ...message, reactions: [...message.reactions, reaction] }
+              : message,
+          ),
+        );
+      } else if (data.reactionId) {
+        setMessages((prev) =>
+          prev.map((message) => ({
+            ...message,
+            reactions: message.reactions.filter((item) => item.id !== data.reactionId),
+          })),
+        );
+      }
     },
-    [],
+    [activeMembers, showToast],
   );
 
   if (loading) {

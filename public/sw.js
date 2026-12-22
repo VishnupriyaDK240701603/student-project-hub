@@ -7,7 +7,7 @@
  * Provides offline fallback page when disconnected.
  */
 
-const STATIC_CACHE_NAME = "sph-static-v2";
+const STATIC_CACHE_NAME = "sph-static-v3";
 const OFFLINE_URL = "/offline";
 
 const PRECACHE_ASSETS = [
@@ -130,9 +130,10 @@ if (typeof self !== "undefined" && typeof self.addEventListener === "function") 
       return;
     }
 
-    // Static assets (_next/static, public icons): Stale-while-revalidate or cache-first
+    // Cache only stable public icons and manifest assets. Next.js bundles use
+    // content hashes and are served through the browser/Next cache; caching them
+    // here can pair an old stylesheet with a newer page during deployment.
     if (
-      url.pathname.startsWith("/_next/static/") ||
       url.pathname.startsWith("/icons/") ||
       url.pathname === "/manifest.json" ||
       url.pathname === "/favicon.ico"

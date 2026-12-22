@@ -127,7 +127,7 @@ export const AppShell: React.FC<AppShellProps> = ({
         <div className="flex flex-col flex-1 min-h-0 relative overflow-hidden">
           {/* Brand Header */}
           <div className="p-6 pb-4">
-            <Link href="/requests" prefetch={true} className="flex items-center gap-3 group">
+            <Link href="/requests" prefetch={false} className="flex items-center gap-3 group">
               {/* Botanical Sprout Logo Icon */}
               <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-white/10 text-emerald-300 backdrop-blur-md group-hover:scale-105 transition-transform duration-200">
                 <svg className="w-6 h-6 text-[#74c69d]" viewBox="0 0 24 24" fill="currentColor">
@@ -157,7 +157,7 @@ export const AppShell: React.FC<AppShellProps> = ({
                 <Link
                   key={item.name}
                   href={item.href}
-                  prefetch={true}
+                  prefetch={false}
                   aria-current={active ? "page" : undefined}
                   className={`flex items-center justify-between px-4 py-3 text-sm font-semibold rounded-2xl transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-300 focus-visible:ring-offset-2 focus-visible:ring-offset-[#0a2215] ${
                     active
@@ -212,7 +212,7 @@ export const AppShell: React.FC<AppShellProps> = ({
             <div className="flex items-center justify-between">
               <Link
                 href="/profile"
-                prefetch={true}
+                prefetch={false}
                 className="flex items-center gap-3 flex-1 min-w-0 group"
               >
                 <div className="h-10 w-10 rounded-full bg-[#1b4332] border border-emerald-400/40 flex items-center justify-center font-bold text-sm text-emerald-200">
@@ -229,7 +229,7 @@ export const AppShell: React.FC<AppShellProps> = ({
               </Link>
               <Link
                 href="/profile"
-                prefetch={true}
+                prefetch={false}
                 className="p-1.5 text-emerald-300/60 hover:text-white rounded-lg hover:bg-white/10 transition-colors"
                 title="Settings"
                 aria-label="Profile Settings"
@@ -255,10 +255,10 @@ export const AppShell: React.FC<AppShellProps> = ({
       </aside>
 
       {/* Main Content Area (Offset for desktop sidebar) */}
-      <div className="flex-1 md:pl-64 flex flex-col min-w-0 pb-20 md:pb-8">
+      <div className="flex-1 md:pl-64 flex flex-col min-w-0 pb-[calc(5rem+env(safe-area-inset-bottom))] md:pb-8">
         {/* Mobile Header (hidden on desktop) */}
         <header className="md:hidden sticky top-0 z-20 flex items-center justify-between px-4 py-3 bg-[#0a2215] text-white shadow-md">
-          <Link href="/requests" prefetch={true} className="flex items-center gap-2.5">
+          <Link href="/requests" prefetch={false} className="flex items-center gap-2.5">
             <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-white/15 text-emerald-300 font-bold text-sm">
               <svg className="w-5 h-5 text-[#74c69d]" viewBox="0 0 24 24" fill="currentColor">
                 <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 17.93c-3.95-.49-7-3.85-7-7.93 0-.62.08-1.21.21-1.79L9 15v1c0 1.1.9 2 2 2v1.93zm6.9-2.54c-.26-.81-1-1.39-1.9-1.39h-1v-3c0-.55-.45-1-1-1H8v-2h2c.55 0 1-.45 1-1V7h2c1.1 0 2-.9 2-2v-.41c2.93 1.19 5 4.06 5 7.41 0 2.08-.8 3.97-2.1 5.39z" />
@@ -270,7 +270,7 @@ export const AppShell: React.FC<AppShellProps> = ({
           </Link>
           <div className="flex items-center gap-2">
             <ThemeToggle />
-            <Link href="/profile" prefetch={true} aria-label="Open profile">
+            <Link href="/profile" prefetch={false} aria-label="Open profile">
               <div className="h-8 w-8 rounded-full bg-[#1b4332] border border-emerald-400/40 flex items-center justify-center font-bold text-xs text-emerald-200">
                 {initials}
               </div>
@@ -287,16 +287,17 @@ export const AppShell: React.FC<AppShellProps> = ({
       {/* Mobile Bottom Navigation Bar */}
       <nav
         aria-label="Mobile Bottom Navigation"
-        className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-[#0a2215]/95 backdrop-blur-lg border-t border-white/10 py-2 px-3 pb-safe shadow-2xl"
+        className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-[#0a2215]/90 backdrop-blur-xl border-t border-emerald-200/15 pt-2 px-1 shadow-[0_-8px_28px_rgba(3,20,14,.24)]"
+        style={{ paddingBottom: "max(.5rem, env(safe-area-inset-bottom))" }}
       >
-        <div className="flex items-center justify-around">
+        <div className="flex w-full items-stretch justify-around gap-0.5">
           {navigation.map((item) => (
             <Link
               key={item.name}
               href={item.href}
-              prefetch={true}
+              prefetch={false}
               aria-current={item.isActive ? "page" : undefined}
-              className={`flex flex-col items-center justify-center py-1 px-3 rounded-xl text-xs transition-colors relative focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-300 ${
+              className={`relative flex min-w-0 flex-1 flex-col items-center justify-center rounded-xl px-1 py-1.5 text-[10px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-300 sm:text-[11px] ${
                 item.isActive
                   ? "text-emerald-300 font-bold"
                   : "text-emerald-100/60 hover:text-white"
@@ -310,7 +311,7 @@ export const AppShell: React.FC<AppShellProps> = ({
                   </span>
                 ) : null}
               </div>
-              <span className="mt-1 text-[11px]">{item.name}</span>
+              <span className="mt-1 max-w-full truncate">{item.name}</span>
             </Link>
           ))}
         </div>

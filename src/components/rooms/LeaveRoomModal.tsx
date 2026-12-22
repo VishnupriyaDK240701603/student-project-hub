@@ -21,7 +21,7 @@ export const LeaveRoomModal: React.FC<LeaveRoomModalProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const cannotLeaveAsLead = isLead && otherMembersCount > 0;
+  const cannotLeaveAsLead = isLead;
 
   const handleConfirm = async () => {
     if (cannotLeaveAsLead) {
@@ -46,9 +46,13 @@ export const LeaveRoomModal: React.FC<LeaveRoomModalProps> = ({
       <div className="space-y-4">
         {cannotLeaveAsLead ? (
           <div className="rounded-xl bg-amber-500/10 border border-amber-500/30 p-3.5 text-sm text-amber-950 dark:text-amber-200">
-            <p className="font-bold">Lead Handover Required</p>
+            <p className="font-bold">
+              {otherMembersCount > 0 ? "Lead Handover Required" : "Delete the Room Instead"}
+            </p>
             <p className="mt-1 text-xs text-amber-900 dark:text-amber-300 leading-relaxed">
-              You are currently the team lead and other active members remain. Please transfer leadership in the Members tab before leaving.
+              {otherMembersCount > 0
+                ? "You are the team lead. Transfer leadership to an active student member in the Members tab before leaving."
+                : "You are the team lead and cannot leave the room. Since no active student members remain, use Delete Project Room to close the request and remove the room safely."}
             </p>
           </div>
         ) : (

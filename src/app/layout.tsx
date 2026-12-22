@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import "./globals.css";
 import { ToastProvider } from "@/components/ui/Toast";
+import { ServiceWorkerGuard } from "@/components/pwa/ServiceWorkerGuard";
 
 export const metadata: Metadata = {
   title: "Student Project Hub",
@@ -32,7 +33,10 @@ export default function RootLayout({
   return (
     <html lang="en" suppressHydrationWarning>
       <body className="antialiased">
-        <ToastProvider>{children}</ToastProvider>
+        <ToastProvider>
+          <ServiceWorkerGuard />
+          {children}
+        </ToastProvider>
       </body>
     </html>
   );

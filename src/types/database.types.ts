@@ -18,7 +18,8 @@ export type ApplicationStatusEnum =
   | "accepted"
   | "declined"
   | "expired"
-  | "withdrawn";
+  | "withdrawn"
+  | "revoked";
 export type RoomMemberRoleEnum = "lead" | "member" | "mentor";
 export type RoomMemberStatusEnum = "active" | "left" | "removed";
 export type TaskStatusEnum = "todo" | "in_progress" | "done";
@@ -35,7 +36,7 @@ export interface Profile {
   is_blocked: boolean;
   is_deactivated: boolean;
   consent_version: string;
-  consent_given_at: string;
+  consent_given_at: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -80,11 +81,11 @@ export interface Application {
 export interface ApplicationFile {
   id: string;
   application_id: string;
-  uploader_id?: string;
+  uploader_id: string;
   storage_path: string;
-  file_name?: string;
+  file_name: string;
   file_type: string;
-  mime_type?: string;
+  mime_type: string;
   file_size_bytes: number;
   delete_after: string | null;
   created_at: string;
@@ -92,7 +93,8 @@ export interface ApplicationFile {
 
 export interface Room {
   id: string;
-  initial_request_id: string | null;
+  request_id: string;
+  initial_request_id: string;
   lead_id: string;
   name: string;
   created_at: string;
@@ -108,6 +110,7 @@ export interface RoomMember {
   can_edit_tasks: boolean;
   can_set_deadlines: boolean;
   can_invite_mentors: boolean;
+  can_readd_members?: boolean;
   removed_reason: string | null;
   created_at: string;
   updated_at: string;
@@ -182,7 +185,9 @@ export interface Message {
   room_id: string;
   sender_id: string;
   content: string;
+  parent_message_id: string | null;
   reply_to_id: string | null;
+  metadata: Json;
   is_edited: boolean;
   is_deleted: boolean;
   created_at: string;
@@ -192,6 +197,7 @@ export interface Message {
 export interface Reaction {
   id: string;
   message_id: string;
+  room_id: string;
   user_id: string;
   emoji: string;
   created_at: string;
@@ -212,6 +218,7 @@ export interface RoomFile {
   file_name: string;
   file_type: string;
   file_size_bytes: number;
+  message_id?: string | null;
   created_at: string;
 }
 
