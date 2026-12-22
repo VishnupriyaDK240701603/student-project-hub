@@ -3,6 +3,7 @@
 import { createClient } from "@/lib/supabase/client";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import Link from "next/link";
 import { collegeConfig } from "../../../college.config";
 import type { GenderEnum } from "@/types/database.types";
 import { updateOwnProfileAction } from "@/server/actions/profile";
@@ -92,11 +93,16 @@ export default function ProfileClient({
       <div aria-hidden="true" className="pointer-events-none absolute -bottom-32 -right-20 h-96 w-96 rounded-full bg-[#c9e7d2]/60 blur-3xl dark:bg-[#52b788]/10" />
       <form
         onSubmit={handleSave}
-        className="relative grid max-h-full w-full max-w-4xl grid-cols-2 gap-x-4 gap-y-3 overflow-hidden rounded-[1.75rem] border border-[#dce8df] bg-white p-5 shadow-[0_30px_90px_-35px_rgba(10,34,21,0.3)] dark:border-[#1a3525] dark:bg-[#0e2016] sm:gap-x-6 sm:gap-y-4 sm:p-8"
+        className="relative grid max-h-full w-full max-w-4xl grid-cols-1 gap-x-4 gap-y-3 overflow-y-auto rounded-[1.75rem] border border-emerald-200/60 bg-white/75 p-5 shadow-[0_30px_90px_-35px_rgba(10,34,21,0.3)] backdrop-blur-2xl dark:border-emerald-100/10 dark:bg-[#0e2016]/80 sm:grid-cols-2 sm:gap-x-6 sm:gap-y-4 sm:p-8"
       >
-        <div className="col-span-2">
-          <p className="text-xs font-bold uppercase tracking-[0.16em] text-[#31754b] dark:text-[#74c69d]">Student Project Hub</p>
-          <h1 className="mt-1 text-2xl font-extrabold tracking-tight text-[#112217] dark:text-[#f4fbf6]">
+        <div className="col-span-full">
+          <Link href="/requests" className="mb-5 inline-flex items-center gap-2 rounded-full border border-emerald-300/40 bg-white/45 px-4 py-2 text-sm font-semibold text-[#24553c] shadow-[inset_0_1px_0_rgba(255,255,255,.8)] backdrop-blur-xl transition hover:-translate-y-0.5 hover:border-emerald-400/70 hover:bg-emerald-50/70 hover:shadow-[0_6px_18px_rgba(20,80,52,.12)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 dark:border-emerald-200/20 dark:bg-emerald-900/25 dark:text-emerald-100 dark:hover:bg-emerald-800/40">
+            <svg aria-hidden="true" className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor">
+              <path d="m15 18-6-6 6-6M9 12h12" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" />
+            </svg>
+            Back to project hub
+          </Link>
+          <h1 className="text-2xl font-extrabold tracking-tight text-[#112217] dark:text-[#f4fbf6]">
             Profile Settings
           </h1>
           <p className="mt-1 text-xs text-[#607568] dark:text-[#a5c0b0]">
@@ -105,18 +111,18 @@ export default function ProfileClient({
         </div>
 
         {error && (
-          <div role="alert" className="col-span-2 rounded-xl border border-red-200 bg-red-50 p-2.5 text-xs text-red-800 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-200">
+          <div role="alert" className="col-span-full rounded-xl border border-red-200 bg-red-50 p-2.5 text-xs text-red-800 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-200">
             {error}
           </div>
         )}
         {success && (
-          <div role="status" className="col-span-2 rounded-xl border border-emerald-200 bg-emerald-50 p-2.5 text-xs text-emerald-800 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200">
+          <div role="status" className="col-span-full rounded-xl border border-emerald-200 bg-emerald-50 p-2.5 text-xs text-emerald-800 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200">
             Profile updated successfully.
           </div>
         )}
 
         {/* Email */}
-        <div className="col-span-2">
+        <div className="col-span-full">
           <label className="block text-[11px] font-bold uppercase tracking-wider text-[#718579] dark:text-[#a5c0b0]">
             College email
           </label>
@@ -194,7 +200,7 @@ export default function ProfileClient({
           </select>
         </div>
 
-        <div className="col-span-2 flex flex-col-reverse gap-2 pt-2 sm:flex-row sm:justify-between">
+        <div className="col-span-full flex flex-col-reverse gap-2 border-t border-emerald-900/10 pt-4 sm:flex-row sm:justify-between dark:border-emerald-100/10">
           <button
             type="submit"
             disabled={saving}
