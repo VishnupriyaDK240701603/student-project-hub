@@ -10,7 +10,7 @@ export interface IconButtonProps extends React.ButtonHTMLAttributes<HTMLButtonEl
 
 const variantStyles: Record<ButtonVariant, string> = {
   primary:
-    "border border-emerald-200/40 bg-emerald-500/70 text-white backdrop-blur-xl shadow-[inset_0_1px_0_rgba(255,255,255,.34),0_4px_12px_rgba(5,40,30,.18)] hover:bg-emerald-400/80 hover:shadow-[0_0_16px_rgba(80,220,190,.25)] active:translate-y-px focus-visible:ring-emerald-300",
+    "border border-emerald-200/25 bg-[#0a2215]/90 text-white backdrop-blur-xl shadow-[inset_0_1px_0_rgba(255,255,255,.16),0_4px_12px_rgba(5,40,30,.18)] hover:bg-[#143d28]/95 hover:shadow-[0_0_16px_rgba(80,220,190,.2)] active:translate-y-px focus-visible:ring-emerald-300",
   secondary:
     "border border-emerald-300/35 bg-white/55 text-[#15392b] backdrop-blur-xl shadow-[inset_0_1px_0_rgba(255,255,255,.7)] hover:bg-emerald-100/65 dark:border-emerald-200/20 dark:bg-emerald-900/35 dark:text-emerald-50 dark:hover:bg-emerald-800/45 focus-visible:ring-emerald-400",
   outline:

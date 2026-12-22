@@ -13,7 +13,7 @@ export interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElemen
 
 const variantStyles: Record<ButtonVariant, string> = {
   primary:
-    "border border-emerald-200/40 bg-emerald-500/75 text-white backdrop-blur-xl shadow-[inset_0_1px_0_rgba(255,255,255,.34),0_5px_18px_rgba(5,40,30,.2)] hover:bg-emerald-400/80 hover:shadow-[0_0_20px_rgba(80,220,190,.3)] active:translate-y-px active:shadow-inner focus-visible:ring-emerald-300 focus-visible:ring-offset-[#071b16]",
+    "border border-emerald-200/25 bg-[#0a2215]/90 text-white backdrop-blur-xl shadow-[inset_0_1px_0_rgba(255,255,255,.16),0_5px_18px_rgba(5,40,30,.2)] hover:bg-[#143d28]/95 hover:shadow-[0_0_18px_rgba(80,220,190,.2)] active:translate-y-px active:shadow-inner focus-visible:ring-emerald-300 focus-visible:ring-offset-[#071b16]",
   secondary:
     "border border-emerald-300/35 bg-white/55 text-[#15392b] backdrop-blur-xl shadow-[inset_0_1px_0_rgba(255,255,255,.7),0_3px_12px_rgba(10,50,35,.08)] hover:bg-emerald-100/65 active:translate-y-px dark:border-emerald-200/20 dark:bg-emerald-900/35 dark:text-emerald-50 dark:hover:bg-emerald-800/45 focus-visible:ring-emerald-400",
   outline:
