@@ -215,7 +215,9 @@ export async function middleware(request: NextRequest) {
         ? supabase.from("app_roles").select("role").eq("user_id", claims.sub).eq("role", "moderator").maybeSingle()
         : Promise.resolve(null);
     try {
-      [profileRes, roleRes] = await Promise.all([profilePromise, rolePromise]) as any;
+      const results = await Promise.all([profilePromise, rolePromise] as const);
+      profileRes = results[0];
+      roleRes = results[1];
     } catch (error) {
       Logger.error("middleware_account_verification_failed", {
         error: error instanceof Error ? error : { message: String(error) },
